@@ -14,6 +14,10 @@ ALIASES = {
     'qwen3.5': ROOT / 'models/qwen3.5-2b',
     'qwen3.5-2b': ROOT / 'models/qwen3.5-2b',
     'qwen3_5': ROOT / 'models/qwen3.5-2b',
+    'pascal': ROOT / 'models/pascal-mini-base',
+    'pascal-mini': ROOT / 'models/pascal-mini-base',
+    'pascal-mini-base': ROOT / 'models/pascal-mini-base',
+    'aspas': ROOT / 'models/pascal-mini-base',
 }
 
 def resolve_model(spec):
@@ -39,8 +43,12 @@ def detect_family(folder: Path) -> str:
         name = folder.name.lower()
         if 'qwen3.5' in name or 'qwen3_5' in name:
             return 'qwen3_5'
+        if 'pascal' in name:
+            return 'pascal'
         return 'gemma3'
     cfg = json.loads(cfg_path.read_text(encoding='utf8'))
+    if cfg.get('architecture') == 'aspas_rlm_v11':
+        return 'pascal'
     mt = str(cfg.get('model_type', '')).lower()
     if mt in ('qwen3_5', 'qwen3_5_text','qwen3_5_moe','qwen3_5_moe_text'):
         return 'qwen3_5'
@@ -55,4 +63,7 @@ def get_spec(family: str):
     if family == 'qwen3_5':
         from . import qwen3_5
         return qwen3_5
+    if family == 'pascal':
+        from . import pascal
+        return pascal
     raise ValueError(f'Unknown model family: {family}')

@@ -215,7 +215,7 @@ def main():
             args += ['--bench','5']
     parser = argparse.ArgumentParser(prog='python aria.py', epilog='Commands: profiles, pack FOLDER, list, info FILE, run FILE, serve FILE, bench FILE', description='Aria | Multi-model GPU inference & OpenAI API server with Duna')
     parser.add_argument('prompt', nargs='?')
-    parser.add_argument('-m','--model', default=None, help='Model path or alias (gemma3, qwen3.5-2b)')
+    parser.add_argument('-m','--model', default=None, help='Model path or alias (gemma3, qwen3.5-2b, pascal-mini-base)')
     parser.add_argument('--tokens', type=int, default=64)
     parser.add_argument('--max-output-tokens', type=int, default=None, help='Generation length (overrides --tokens; for --serve, the default when a request omits max_tokens)')
     parser.add_argument('--context', type=int, default=None, help='Context length in tokens (default: model maximum)')

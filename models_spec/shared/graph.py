@@ -10,7 +10,8 @@ H,N,T,Q,K,V,ATT,F,U,Z,B,A,ROUTE,CHOICE,EXPERT,PART,LOGITS,CACHE = (
     174080,175104,180224,262144,524288,800000)
 BANK = 512 << 20
 OPS = ('embed norm add mv16 mv8 mv4 activate rope attention merge conv delta route mix '
-       'advance maxima final rerank up16 up8 up4 split16 split8 split4 embednorm').split()
+       'advance maxima final rerank up16 up8 up4 split16 split8 split4 embednorm '
+       'reinject moeup16 moeup8 moeup4 moedown16 moedown8 moedown4').split()
 
 def bits(x):
     return struct.unpack('<I',struct.pack('<f',x))[0]
@@ -49,7 +50,8 @@ class Source:
                 self.index[key]=(raw,n+8,info)
         self.prefix=next((k[:-len('embed_tokens.weight')] for k in self.index
                           if k.endswith('embed_tokens.weight') and 'vision' not in k and 'mtp' not in k),None)
-        if self.prefix is None: raise ValueError('Local text BF16 safetensors not found')
+        if self.prefix is None and 'embed.weight' in self.index: self.prefix=''
+        if self.prefix is None: raise ValueError('Local text BF16/F32 safetensors not found')
     def read(self,key,*shape,absolute=False):
         name = key if absolute else self.prefix+key
         raw,start,d = self.index[name]
@@ -76,6 +78,7 @@ class Graph:
         self.head_channels = None
         self._tables={}
         self._rope_cache={}
+        self._mcache={}
         f.write(bytes(2048))
 
     def _shared(self,key,data_or_bytes,extra=0):
@@ -120,10 +123,15 @@ class Graph:
         if len(params)>16 or groups<=0: raise ValueError(name)
         self.ops.append((OPS.index(name),bank,groups,*params,*([0]*(16-len(params)))))
 
-    def weights(self,name,groups,arrays,*params):
+    def weight_data(self,arrays):
+        """Store an FP32 table in the current bank without emitting a dispatch."""
         data=np.concatenate([np.ravel(a) for a in arrays]).astype('<f4')
         bank,off=self.reserve(data.nbytes)
         if not self.sizing: data.tofile(self.f)
+        return bank,off
+
+    def weights(self,name,groups,arrays,*params):
+        bank,off=self.weight_data(arrays)
         self.op(name,groups,off,*params,bank=bank)
 
     def _store_block(self,block,b,channels=None,row_scale=False):
@@ -173,9 +181,26 @@ class Graph:
         if b!=16 and limit>4: limit-=2
         return limit
 
-    def matrix(self,x,src,dst,prec=None,expert=None,channels=None,row_scale=False,force_lanes=None):
-        # Per-row Q8, 64-column Q4 scales (stored as FP16); row_scale uses one Q4 scale per row.
+    def matrix(self,x,src,dst,prec=None,expert=None,channels=None,row_scale=False,force_lanes=None,cache=None,rows_group=None):
+        # Per-row Q8, 64-column Q4 scales; row_scale uses one Q4 scale per row.
         b=prec or self.precision
+        if cache is not None and cache in self._mcache:
+            info=self._mcache[cache]
+            if info['kind']!='matrix' or info['b']!=b: raise ValueError('Weight cache mismatch: '+cache)
+            width,rows,lanes=info['width'],info['rows'],info['lanes']
+            row_scale=info['row_scale']; rg=info.get('rg',1)
+            per=(64//lanes)*rg
+            for bank,off,scale_off,count,start in info['records']:
+                if src is None: continue
+                if expert:
+                    first,k,inp,out=expert
+                    self.op('mv'+str(b),rows*k,off,scale_off,width,src,dst,rows,first,info['nexperts'],inp,out,
+                            0,0,0,0,1,64,bank=bank)
+                else:
+                    gx=(count+per-1)//per
+                    self.op('mv'+str(b),gx,off,scale_off,width,src,dst+start,0,count,
+                            rg if rg>1 else 0,0,0,0,0,0,1 if row_scale else 0,1,lanes,bank=bank)
+            return info['records']
         width=x.shape[-1]
         if width%64: raise ValueError('Projection width must be a multiple of 64')
         rows=x.shape[-2]
@@ -183,25 +208,45 @@ class Graph:
         if not expert and limit>=256: limit=limit//256*256
         records=[]
         lanes=64 if expert else (force_lanes or lanes_for(width,rows))
+        if rows_group is None:
+            rg = 2 if (self.arch==2 and not expert and rows>=8192 and width in (1536,4096,768)) else 1
+        else:
+            rg = max(1,int(rows_group))
+        if expert: rg=1
+        per=(64//lanes)*rg
+        nexp=len(x) if expert else 0
         for start in range(0,rows,limit):
             chunk=x if expert else x[start:start+limit]
             block=chunk.reshape(-1,width)
             bank,off,scale_off,count,_=self._store_block(block,b,channels,row_scale)
-            records.append((bank,off,count,start))
+            records.append((bank,off,scale_off,count,start))
             if src is not None:
                 if expert:
                     first,k,inp,out=expert
-                    self.op('mv'+str(b),rows*k,off,scale_off,width,src,dst,rows,first,len(x),inp,out,
+                    self.op('mv'+str(b),rows*k,off,scale_off,width,src,dst,rows,first,nexp,inp,out,
                             0,0,0,0,1,64,bank=bank)
                 else:
-                    gx=(count*lanes+63)//64
+                    gx=(count+per-1)//per
                     self.op('mv'+str(b),gx,off,scale_off,width,src,dst+start,0,count,
-                            0,0,0,0,0,0,1 if row_scale else 0,1,lanes,bank=bank)
+                            rg if rg>1 else 0,0,0,0,0,0,1 if row_scale else 0,1,lanes,bank=bank)
+        if cache is not None:
+            self._mcache[cache]=dict(kind='matrix',b=b,width=width,rows=rows,lanes=lanes,
+                                     row_scale=row_scale,records=records,nexperts=nexp,rg=rg)
         return records
 
-    def matrix_up(self,gate,up,src,dst,act):
+    def matrix_up(self,gate,up,src,dst,act,cache=None):
         """Interleave gate/up row pairs and emit one fused gated-activation projection."""
         b=self.precision
+        if cache is not None and cache in self._mcache:
+            info=self._mcache[cache]
+            if info['kind']!='up' or info['b']!=b: raise ValueError('Weight cache mismatch: '+cache)
+            width,rows,lanes=info['width'],info['rows'],info['lanes']
+            if src is not None:
+                for bank,off,scale_off,pcnt,pstart in info['records']:
+                    gx=(pcnt*lanes+63)//64
+                    self.op('up'+str(b),gx,off,scale_off,width,src,dst+pstart,pcnt,act,
+                            0,0,0,0,0,0,0,1,lanes,bank=bank)
+            return
         width=gate.shape[-1]
         rows=gate.shape[0]
         if width%64: raise ValueError('Projection width must be a multiple of 64')
@@ -213,17 +258,83 @@ class Graph:
             combined=np.broadcast_to(np.uint16(0),(2*rows,width))
         else:
             combined=np.stack([gate,up],axis=1).reshape(2*rows,width)
+        records=[]
         for pstart in range(0,rows,limit):
             pcnt=min(limit,rows-pstart)
             block=combined[2*pstart:2*(pstart+pcnt)]
             bank,off,scale_off,_,_=self._store_block(block,b)
-            gx=(pcnt*lanes+63)//64
-            self.op('up'+str(b),gx,off,scale_off,width,src,dst+pstart,pcnt,act,
-                    0,0,0,0,0,0,0,1,lanes,bank=bank)
+            records.append((bank,off,scale_off,pcnt,pstart))
+            if src is not None:
+                gx=(pcnt*lanes+63)//64
+                self.op('up'+str(b),gx,off,scale_off,width,src,dst+pstart,pcnt,act,
+                        0,0,0,0,0,0,0,1,lanes,bank=bank)
+        if cache is not None:
+            self._mcache[cache]=dict(kind='up',b=b,width=width,rows=rows,lanes=lanes,records=records)
 
-    def matrix_split(self,arrays,dsts,src,prec=None):
+    def matrix_up_expert(self,gate,up,src,dst,first,top,out_stride,act=1,cache=None):
+        """Interleave routed expert gate/up rows and emit fused expert SwiGLU projection.
+        gate/up have shape [experts, rows_per_expert, width]."""
+        b=self.precision
+        if cache is not None and cache in self._mcache:
+            info=self._mcache[cache]
+            if info['kind']!='moeup' or info['b']!=b: raise ValueError('Weight cache mismatch: '+cache)
+            if src is not None:
+                self.op('moeup'+str(b),info['rows']*top,info['off'],info['scale_off'],info['width'],src,dst,
+                        info['rows'],first,info['n'],out_stride,act,top,0,0,0,64,bank=info['bank'])
+            return
+        width=gate.shape[-1]
+        rows=gate.shape[1]
+        n=gate.shape[0]
+        if width%64: raise ValueError('Projection width must be a multiple of 64')
+        if self.sizing:
+            block=np.broadcast_to(np.uint16(0),(n*2*rows,width))
+        else:
+            combined=np.stack([gate,up],axis=2).reshape(n*2*rows,width)
+            block=combined
+        bank,off,scale_off,_,_=self._store_block(block,b)
+        if src is not None:
+            self.op('moeup'+str(b),rows*top,off,scale_off,width,src,dst,rows,first,n,out_stride,act,top,
+                    0,0,0,64,bank=bank)
+        if cache is not None:
+            self._mcache[cache]=dict(kind='moeup',b=b,width=width,rows=rows,n=n,off=off,
+                                     scale_off=scale_off,bank=bank)
+
+    def matrix_down_mix(self,wd,src,dst,first,top,cache=None):
+        """Pack routed expert down weights [E, rows, width] and emit fused weighted down+mix."""
+        b=self.precision
+        if cache is not None and cache in self._mcache:
+            info=self._mcache[cache]
+            if info['kind']!='moedown' or info['b']!=b: raise ValueError('Weight cache mismatch: '+cache)
+            if src is not None:
+                self.op('moedown'+str(b),info['rows'],info['off'],info['scale_off'],info['width'],src,dst,
+                        info['rows'],first,info['n'],top,0,0,0,0,0,64,bank=info['bank'])
+            return
+        width=wd.shape[-1]; rows=wd.shape[1]; n=wd.shape[0]
+        if width%64: raise ValueError('Projection width must be a multiple of 64')
+        if self.sizing:
+            block=np.broadcast_to(np.uint16(0),(n*rows,width))
+        else:
+            block=wd.reshape(n*rows,width)
+        bank,off,scale_off,_,_=self._store_block(block,b)
+        if src is not None:
+            self.op('moedown'+str(b),rows,off,scale_off,width,src,dst,rows,first,n,top,0,0,0,0,0,64,bank=bank)
+        if cache is not None:
+            self._mcache[cache]=dict(kind='moedown',b=b,width=width,rows=rows,n=n,off=off,scale_off=scale_off,bank=bank)
+
+    def matrix_split(self,arrays,dsts,src,prec=None,cache=None):
         """Concatenate row blocks into one projection writing up to four destinations."""
         b=prec or self.precision
+        if cache is not None and cache in self._mcache:
+            info=self._mcache[cache]
+            if info['kind']!='split' or info['b']!=b: raise ValueError('Weight cache mismatch: '+cache)
+            width,rows,lanes,lens4=info['width'],info['rows'],info['lanes'],info['lens']
+            dsts4=(list(dsts)+[0,0,0,0])[:4]
+            if src is not None:
+                for bank,off,scale_off,count,start in info['records']:
+                    gx=(count*lanes+63)//64
+                    self.op('split'+str(b),gx,off,scale_off,width,src,start,
+                            *lens4,*dsts4,count,1,lanes,bank=bank)
+            return
         width=arrays[0].shape[1]
         if width%64: raise ValueError('Projection width must be a multiple of 64')
         if any(a.shape[1]!=width for a in arrays): raise ValueError('Split width mismatch')
@@ -237,13 +348,19 @@ class Graph:
             combined=np.broadcast_to(np.uint16(0),(rows,width))
         else:
             combined=np.concatenate([np.asarray(a) for a in arrays],axis=0)
+        records=[]
         for start in range(0,rows,limit):
             count=min(limit,rows-start)
             block=combined[start:start+count]
             bank,off,scale_off,_,_=self._store_block(block,b)
-            gx=(count*lanes+63)//64
-            self.op('split'+str(b),gx,off,scale_off,width,src,start,
-                    *lens4,*dsts4,count,1,lanes,bank=bank)
+            records.append((bank,off,scale_off,count,start))
+            if src is not None:
+                gx=(count*lanes+63)//64
+                self.op('split'+str(b),gx,off,scale_off,width,src,start,
+                        *lens4,*dsts4,count,1,lanes,bank=bank)
+        if cache is not None:
+            self._mcache[cache]=dict(kind='split',b=b,width=width,rows=rows,lanes=lanes,
+                                     lens=lens4,records=records)
 
     def linear(self,key,rows,cols,src,dst,prec=None):
         self.matrix(self.source.read(key+'.weight',rows,cols),src,dst,prec)
@@ -282,8 +399,9 @@ class Graph:
         return records
 
     def _norm_weight(self,key):
-        w=fp(self.source.read(key+'.weight',self.d))+1
-        if key=='norm' and self.head_channels is not None:
+        w=fp(self.source.read(key+'.weight',self.d))
+        if self.arch!=2: w=w+1
+        if key in ('norm','final_norm') and self.head_channels is not None:
             w=(w*self.head_channels).astype('f4')
         return w
 
@@ -337,7 +455,7 @@ class Graph:
 
     def compile(self,layer):
         d,v=self.d,self.v
-        emb=self.source.read('embed_tokens.weight',v,d)
+        emb=self.source.read('embed.weight' if self.arch==2 else 'embed_tokens.weight',v,d)
         tied=self.c.get('tie_word_embeddings',True)
         if tied:
             head_src=emb

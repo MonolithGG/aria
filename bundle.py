@@ -5,7 +5,7 @@ import struct
 from models_spec import ROOT, get_spec, resolve_model, detect_family
 
 MODES = {4:'q4', 8:'q8', 12:'mixed', 16:'bf16'}
-FAMILIES = {0:'gemma3', 1:'qwen3_5'}
+FAMILIES = {0:'gemma3', 1:'qwen3_5', 2:'pascal'}
 MAGIC = 0x41495241
 LIMIT = 128 << 20
 
@@ -51,14 +51,14 @@ def inspect(path):
             raise ValueError(f'Legacy v1 pack is no longer supported; repack from local weights: {path}')
         require(h[10] in FAMILIES)
         family = FAMILIES[h[10]]
-        from models_spec.profiles import gemma, qwen
-        profiles = (qwen if h[10] else gemma).SHAPES
+        from models_spec.profiles import gemma, qwen, pascal
+        profiles = (qwen if h[10] == 1 else pascal if h[10] == 2 else gemma).SHAPES
         name = next((k for k, x in profiles.items()
                      if x[0] == h[16] and x[2] == h[18] and (x[7] if h[10] else 0) == h[27]), None)
         end = h[25] + (h[26] << 32)
         index = h[23] + (h[24] << 32)
         require(name and 0 < h[13] <= get_spec(family).CAPACITY and 0 < h[14] <= LIMIT)
-        require(h[17] in ((248320,) if h[10] else (262144, 262208)))
+        require(h[17] in ((248320,) if h[10] == 1 else (49152,) if h[10] == 2 else (262144, 262208)))
         require(size == end + h[14] and 2048 < index and end == index + 4 * (h[20] + 19 * h[21]))
         require(0 < h[20] <= 8192 and 0 < h[22] < h[21] <= 100000 and 800000 <= h[19] <= 0x1fffffff)
         return Bundle(path, family, MODES[h[0]], h[13], end, h[14], name, h[17],

@@ -48,20 +48,21 @@ def build_family(family: str, targets):
         list(pool.map(compile_one, targets))
     print(f'SPIR-V [{family}]', len(targets))
 
-shared = ['embed','embednorm','norm','add','activate','rope','attention','merge','conv','delta','route','mix','advance','maxima','final','rerank']
+shared = ['embed','embednorm','norm','add','activate','rope','attention','merge','conv','delta','route','mix','advance','maxima','final','rerank','reinject','reinjectb','routeb']
 batched = ['embedb','normb','addb','activateb','ropeb','attentionb','mergeb','convb','deltab','advanceb']
 targets = [(name,name,{}) for name in shared] + \
           [(name,name,dict(BATCH=1)) for name in batched] + \
           [('copystate','copystate',dict(RAW=1)), ('embednormb','embednorm',dict(BATCH=1))]
-for width in (640,1024,2048):
+for width in (640,1024,2048,1536):
     targets.append(('norm_w' + str(width), 'norm', dict(WIDTH=width, FIXED=1, FIXED_WIDTH=1)))
     targets.append(('normb_w' + str(width), 'normb', dict(BATCH=1, WIDTH=width, FIXED=1, FIXED_WIDTH=1)))
-for width in (640,1024,2048,6144):
+for width in (640,1024,2048,6144,1536):
     targets.append(('embednorm_w' + str(width), 'embednorm', dict(WIDTH=width, FIXED_WIDTH=1)))
     targets.append(('embednormb_w' + str(width), 'embednorm', dict(BATCH=1, WIDTH=width, FIXED_WIDTH=1)))
 for name, rdefs in [('rope_d256_r256_a0', dict(HEAD_DIM=256, ROT_DIM=256, ARCH=0)),
                     ('rope_d128_r128_a0', dict(HEAD_DIM=128, ROT_DIM=128, ARCH=0)),
-                    ('rope_d256_r64_a1', dict(HEAD_DIM=256, ROT_DIM=64, ARCH=1))]:
+                    ('rope_d256_r64_a1', dict(HEAD_DIM=256, ROT_DIM=64, ARCH=1)),
+                    ('rope_d128_r128_a2', dict(HEAD_DIM=128, ROT_DIM=128, ARCH=0, SKIP_NORM=1))]:
     targets.append((name, 'rope', rdefs))
     targets.append((name.replace('rope_', 'ropeb_'), 'ropeb', dict(rdefs, BATCH=1)))
 for hd in (128, 256):
@@ -85,4 +86,33 @@ for base, shader, batched_shader in [('mv','mv',False),('mvb','mvb',True),
                 targets.append((base + str(b) + suffix + '_w' + str(width), shader, wdefs))
             for e4w in (640, 6144):
                 targets.append((base + str(b) + suffix + '_w' + str(e4w) + '_e4', shader, dict(defs, WIDTH=e4w, ELEMS=4, FIXED_WIDTH=1, **({'PARTIAL':1} if e4w==6144 else {}))))
+# Pascal Mini: batched prefill variants.
+for b in (4,8,16):
+    targets.append(('moeupb' + str(b), 'moeupb', dict(BITS=b, LANES=64, ELEMS=8, WIDTH=1536, FIXED_WIDTH=1)))
+    targets.append(('moedownb' + str(b), 'moedownb', dict(BITS=b, LANES=64, ELEMS=8, WIDTH=1408, FIXED_WIDTH=1, BOUNDS=1)))
+    for width,lanes in ((1536,64),(4096,64),(768,32)):
+        suffix='' if lanes==64 else '_'+str(lanes)
+        targets.append(('mvb'+str(b)+suffix+'_w'+str(width), 'mvb',
+                        dict(BITS=b, LANES=lanes, ELEMS=8, WIDTH=width, FIXED_WIDTH=1)))
+    targets.append(('upb'+str(b)+'_w1536', 'up', dict(BITS=b, LANES=64, ELEMS=8, WIDTH=1536, FIXED_WIDTH=1, BATCH=1)))
+    targets.append(('splitb'+str(b)+'_w1536', 'split', dict(BITS=b, LANES=64, ELEMS=8, WIDTH=1536, FIXED_WIDTH=1, BATCH=1)))
+# Pascal Mini: specialized matrix-vector widths and fused routed-expert SwiGLU.
+for b in (4,8,16):
+    targets.append(('moeup' + str(b), 'moeup', dict(BITS=b, LANES=64, ELEMS=8, WIDTH=1536, FIXED_WIDTH=1)))
+    targets.append(('moedown' + str(b), 'moedown', dict(BITS=b, LANES=64, ELEMS=8, WIDTH=1408, FIXED_WIDTH=1, BOUNDS=1)))
+    for lanes in (8,16,32,64):
+        suffix = '' if lanes == 64 else '_' + str(lanes)
+        for width in (1536,4096,768,1408):
+            wdefs = dict(BITS=b, LANES=lanes, ELEMS=8, WIDTH=width, FIXED_WIDTH=1)
+            if width in (768,1408): wdefs['BOUNDS'] = 1
+            targets.append(('mv' + str(b) + suffix + '_w' + str(width), 'mv', wdefs))
+        for base, shader in (('up','up'),('split','split')):
+            wdefs = dict(BITS=b, LANES=lanes, ELEMS=8, WIDTH=1536, FIXED_WIDTH=1)
+            targets.append((base + str(b) + suffix + '_w1536', shader, wdefs))
+for b in (4,8,16):
+    for width,lanes in ((1536,64),(4096,64),(768,32)):
+        suffix='' if lanes==64 else '_'+str(lanes)
+        for rg in (2,4,8):
+            targets.append(('mv'+str(b)+suffix+'_w'+str(width)+'_r'+str(rg),'mvr',
+                            dict(BITS=b,LANES=lanes,ELEMS=8,ROWS=rg,WIDTH=width,FIXED_WIDTH=1)))
 build_family('shared', targets)

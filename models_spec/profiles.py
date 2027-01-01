@@ -2,9 +2,18 @@
 import json
 from .gemma3 import family as gemma
 from .qwen3_5 import family as qwen
+from .pascal import family as pascal
 
 def profile(folder,arch):
     raw=json.loads((folder/'config.json').read_text(encoding='utf8'))
+    if arch==2:
+        c=pascal.normalize_config(raw)
+        shape=(c['hidden_size'],c['intermediate_size'],c['num_hidden_layers'],
+               c['num_attention_heads'],c['num_key_value_heads'],c['head_dim'],0,
+               c['num_experts'],c['num_experts_per_tok'])
+        name=next((n for n,dims in pascal.SHAPES.items() if shape==dims),None)
+        if not name: raise ValueError(f'Unsupported text tower {shape}')
+        return pascal,name,c
     c=raw.get('text_config',raw).copy()
     c.setdefault('tie_word_embeddings',raw.get('tie_word_embeddings',True))
     module=qwen if arch else gemma
@@ -61,6 +70,7 @@ def plan(c,mode,cap,arch,module):
     return graph
 
 def configurations():
+    yield 'mini',pascal.default_config(),2,pascal
     for arch,module in enumerate((gemma,qwen)):
         for name,dims in module.SHAPES.items():
             d,m,l,h,k,hd=dims[:6]
@@ -87,10 +97,10 @@ def catalog(args):
     print(f'Banked text plans | {options.mode.upper()} | context {options.context} | estimates exclude driver overhead')
     print('Family      Model        Layers   Experts  Min VRAM   Real weights tested')
     for name,c,arch,module in configurations():
-        label='Qwen3.5' if arch else 'Gemma 3'
-        tested='yes, optimized' if name in ('2B','270M') else 'no'
+        label='Pascal' if arch==2 else ('Qwen3.5' if arch else 'Gemma 3')
+        tested='yes, optimized' if name in ('2B','270M','mini') else 'no'
         try:
-            if arch and options.context>16384: raise ValueError('context')
+            if arch==1 and options.context>16384: raise ValueError('context')
             graph=plan(c,options.mode,options.context,arch,module)
             vram=(sum(graph.banks)+4*(graph.state+options.context+17))/2**30
             size=f'{vram:.2f} GiB'

@@ -11,7 +11,7 @@
 
 <p align="center">
   <strong>Multi-model LLM inference engine on AMD Polaris built exclusively on <a href="https://github.com/MonolithGG/duna">Duna</a>'s public API.</strong><br>
-  Text generation for <strong>Gemma 3</strong> and <strong>Qwen3.5</strong> (dense and MoE) with GPU-resident state/KV cache, BF16 &amp; quantized decoding, and GPU-native sampling — no PyTorch, llama.cpp, or ROCm at inference time.
+  Text generation for <strong>Gemma 3</strong>, <strong>Qwen3.5</strong> (dense and MoE) and <strong>Pascal Mini</strong> (recurrent MoE) with GPU-resident state/KV cache, BF16 &amp; quantized decoding, and GPU-native sampling — no PyTorch, llama.cpp, or ROCm at inference time.
 </p>
 
 ---
@@ -27,21 +27,23 @@
 | [Gemma 3](models_spec/gemma3/) | 270M | 1B, 4B, 12B, 27B |
 | [Qwen3.5](models_spec/qwen3_5/) | 2B | 0.8B, 4B, 9B, 27B |
 | [Qwen3.5 MoE](models_spec/qwen3_5/family.py) | — | 35B-A3B, 122B-A10B, 397B-A17B |
+| [Pascal Mini](models_spec/pascal/) | mini-base (1.1B stored, 2 recurrent passes) | — |
 
 Aria processes **text only**. The packer reads local BF16 checkpoints, including sharded safetensors. Vision, audio, MTP heads, FP8 checkpoints, GGUF, GPTQ, AWQ, Gemma 3n and hosted-only models are outside the supported format. Use a compatible tokenizer and chat template. Support for a shape does not guarantee identical generation across quantizations.
 
 ~~~powershell
 python aria.py profiles -q q4 -c 4096
 python aria.py pack models/Qwen3.5-4B -q q4 -c 4096 -o qwen4.aria
+python aria.py pack models/pascal-mini-base -q q4 -c 8192 -o pascal4.aria
 python aria.py info qwen4.aria
 python aria.py run qwen4.aria "The capital of France is" --greedy
 ~~~
 
-**Memory planning.** The profiles command builds the same dispatch layout using shape-only views. Its VRAM estimates cover the v2 weight banks, scratch buffers and cache. Leave room for driver allocations and other processes. At 4,096 positions Q4, the 4B estimates are 3.59 GiB for Gemma and 3.57 GiB for Qwen. Qwen 9B needs at least 8.03 GiB. All experts must fit in VRAM even though each token activates only a subset. There is no CPU offload. The loader checks physical GPU capacity before uploading the banks.
+**Memory planning.** The profiles command builds the same dispatch layout using shape-only views. Its VRAM estimates cover the v2 weight banks, scratch buffers and cache. Leave room for driver allocations and other processes. At 4,096 positions Q4, the 4B estimates are 3.66 GiB for Gemma and 3.66 GiB for Qwen; Pascal Mini needs 0.84 GiB. Qwen 9B needs at least 8.20 GiB. All experts must fit in VRAM even though each token activates only a subset. There is no CPU offload. The loader checks physical GPU capacity before uploading the banks.
 
-**Execution.** The [v2 packer](models_spec/shared/graph.py) resolves tensor shapes and encodes a reusable sequence of Duna dispatches. It splits large projections across 512 MiB banks and fuses QKV, gate+up+activation, in_proj, conv+DeltaNet, embedding+RMSNorm and residual+norm chains. The [C++ executor](engine/banked.hpp) keeps the weights and state on one wave64 Vulkan device. Prefill chains groups of eight sequential positions. Decoding batches control readback. The quantized head rechecks one winner per 64 rows with BF16 weights by default. Q4 uses 64-column scales in the body and per-row scales (with channel scaling) in the output head; Q8 uses per-row scales; mixed combines a Q8 body with a Q4 output head. Legacy v1 packs and dedicated engines were removed; repack from local weights with `python aria.py pack`.
+**Execution.** The [v2 packer](models_spec/shared/graph.py) resolves tensor shapes and encodes a reusable sequence of Duna dispatches. It splits large projections across 512 MiB banks and fuses QKV, gate+up+activation, in_proj, conv+DeltaNet, embedding+RMSNorm and residual+norm chains. Pascal Mini shares attention/norm/expert weights across its two recurrent passes, fuses routed-expert gate+up+SiLU and down+mix, fuses recurrence reinjection with RMSNorm, and runs 8-token batched prefill including batched routing and MoE. The [C++ executor](engine/banked.hpp) keeps the weights and state on one wave64 Vulkan device. Prefill chains groups of eight sequential positions. Decoding batches control readback. The quantized head rechecks one winner per 64 rows with BF16 weights by default. Q4 uses 64-column scales in the body and per-row scales (with channel scaling) in the output head; Q8 uses per-row scales; mixed combines a Q8 body with a Q4 output head. Legacy v1 packs and dedicated engines were removed; repack from local weights with `python aria.py pack`.
 
-**Context.** Pack with -c to size the resident cache. Defaults are 8,192 tokens or 4,096 for 27B. The runtime can impose a smaller input limit on an existing pack, but only repacking changes the reserved storage. The current state buffer must fit in 2 GiB and within the driver storage-buffer limit. The CLI limits Gemma to 32,768 positions and Qwen to 16,384. The banked executor keeps a prefix KV/recurrent-state checkpoint for multi-turn prompt extension.
+**Context.** Pack with -c to size the resident cache. Defaults are 8,192 tokens or 4,096 for 27B. The runtime can impose a smaller input limit on an existing pack, but only repacking changes the reserved storage. The current state buffer must fit in 2 GiB and within the driver storage-buffer limit. The CLI limits Gemma and Pascal to 32,768 positions and Qwen to 16,384. The banked executor keeps a prefix KV/recurrent-state checkpoint for multi-turn prompt extension.
 
 [Validation scope and measured results](reports/families/README.md)
 
@@ -55,18 +57,32 @@ Measured on **AMD Radeon RX 580 2048SP 8 GiB** (32 CUs, wave64, Vulkan driver `2
 
 | Mode | Body / Vocab | Load | TTFT 6 / 7 / 122 tok | Decode tok/s (6 / 7 / 122) | Exact prefixes* |
 | --- | --- | ---: | ---: | ---: | ---: |
-| **`q4`** | Q4 / Q4 + BF16 rerank | `1.11 s` | `10.06 / 11.49 / 92.89 ms` | **`463.7 / 464.2 / 423.6`** | 13 / 51 |
-| **`q8`** | Q8 / Q8 + BF16 rerank | `1.26 s` | `11.36 / 13.23 / 100.18 ms` | **`371.5 / 369.9 / 333.5`** | 46 / 51 |
-| **`mixed`** *(default)* | Q8 / Q4 + BF16 rerank | `1.13 s` | `10.65 / 12.49 / 95.64 ms` | **`436.9 / 435.7 / 400.3`** | 31 / 51 |
-| **`bf16`** | BF16 / BF16 | `1.14 s` | `14.46 / 16.52 / 103.95 ms` | **`261.0 / 260.1 / 247.7`** | **51 / 51** |
+| **`q4`** | Q4 / Q4 + BF16 rerank | `0.97 s` | `9.84 / 12.19 / 95.47 ms` | **`457.9 / 458.3 / 426.5`** | 13 / 51 |
+| **`q8`** | Q8 / Q8 + BF16 rerank | `1.20 s` | `11.52 / 13.01 / 98.04 ms` | **`368.6 / 367.1 / 341.3`** | 46 / 51 |
+| **`mixed`** *(default)* | Q8 / Q4 + BF16 rerank | `1.06 s` | `10.78 / 12.81 / 98.70 ms` | **`439.9 / 436.9 / 395.1`** | 31 / 51 |
+| **`bf16`** | BF16 / BF16 | `1.10 s` | `14.92 / 16.56 / 106.66 ms` | **`259.4 / 260.4 / 246.1`** | **51 / 51** |
 
 <sub>* Against the Transformers FP32 CPU reference across 5 prompts up to 552 tokens (`1,310,720` BF16 logits; BF16 max abs error `4.2e-5`, mean `1.3e-5`, cosine `1.000000`). Quantized modes keep the BF16 rerank on by default; q8/mixed/q4 cosine against the reference stays at `>=0.9994 / >=0.9870 / >=0.9428` with exact top-1 on every case.</sub>
+
+### Pascal Mini Base (`129` generated tokens, ctx 8192)
+
+Short prompt = `"The capital of France is"` (5 tokens); long prompt = repeated sentence (121 tokens). Decode medians include batch readback + C++ IPC; TTFT uses the 8-token batched prefill for the long prompt.
+
+| Mode | Body / Vocab | Decode tok/s (short / long) | TTFT (short / long) | Notes |
+| --- | --- | ---: | ---: | --- |
+| **`q4`** | Q4 / Q4 + BF16 rerank | **`393.9 / 371.2`** | `12.46 / 184.90 ms` | 16-token decode batch |
+| **`mixed`** *(default)* | Q8 / Q4 + BF16 rerank | **`345.5 / 335.0`** | `14.31 / 207.01 ms` | 16-token decode batch |
+| **`q8`** | Q8 / Q8 + BF16 rerank | **`329.2 / 318.8`** | `14.46 / 206.66 ms` | 16-token decode batch |
+| **`bf16`** | BF16 / BF16 | **`209.4 / 202.2`** | `21.14 / 283.38 ms` | 16-token decode batch |
+
+- **Numerical validation**: [`tests/pascal_validate.py`](tests/pascal_validate.py) compares the BF16 GPU pack against [`tests/pascal_reference.py`](tests/pascal_reference.py) on a 22-token prompt: FP32 reference top-1 `338` matches, max abs error `0.089`, cosine `0.9999969`; against the BF16-truncated reference max abs error `0.0566`, cosine `0.9999980`. All four packs load, decode deterministically and produce the same first tokens `[449, 378, 8878, 373, 676]` for `"A diversidade linguística do Brasil"`. The FP32 checkpoint is not kept in `models/` (the four packs are standalone); re-download it to repack or rerun the CPU validator.
+- **Architecture**: 2 dense prelude layers, 4 sparse core layers executed twice with pass-specific routers and additive `alpha*h0 + e_r` reinjection, 34 routed experts top-2 plus 1 shared expert per layer, 2 dense coda layers, GQA 12/4 heads x 128, RoPE theta 500000, sliding window 2048 on logical layers 0/2/3/4/6/7/8/10 and global on 1/5/9/11.
 
 ### Qwen3.5-2B (`"The capital of France is"`, 129 tokens, ctx 1024)
 
 | Mode | Body / Vocab | Decode tok/s | Notes |
 | --- | --- | ---: | --- |
-| **`q4`** | Q4 / Q4 + BF16 rerank (3,880 cand.) | **`96.2`** | 5-run median, incl. readback + IPC; 65-token runs: 97-101 tok/s |
+| **`q4`** | Q4 / Q4 + BF16 rerank (3,880 cand.) | **`97.5`** | 5-run median, incl. readback + IPC; 65-token runs: 97-101 tok/s |
 | **`bf16`** | BF16 / BF16 | **`43.6`** | 5-run median; 65-token runs: ~44 tok/s |
 
 - **Numerical validation**: BF16 v2 matches the CPU FP32 reference (exact top-1 `11751`, max abs error `~9e-6`, cosine `1.00000000`; [`tests/qwen3_5_validate.py`](tests/qwen3_5_validate.py)). Quantized v2 logits match the previous engine with cosine `1.000000` after channel scaling and BF16 rerank.
@@ -152,9 +168,9 @@ curl http://127.0.0.1:8000/v1/chat/completions `
 
 ## Banked v2 kernel optimizations
 
-- **Fused projections**: Q/K/V and Qwen in_proj in one multi-destination `split`; interleaved gate+up with SiLU/GELU epilogue in `up`; BF16 embedding + first RMSNorm in `embednorm`; residual add + RMSNorm in `norm`/`norm_chain`.
+- **Fused projections**: Q/K/V and Qwen in_proj in one multi-destination `split`; interleaved gate+up with SiLU/GELU epilogue in `up`; BF16 embedding + first RMSNorm in `embednorm`; residual add + RMSNorm in `norm`/`norm_chain`. Pascal adds fused routed-expert gate+up+SiLU (`moeup`), fused routed down+mix (`moedown`), fused recurrence reinjection + RMSNorm (`reinject`) and batched variants.
 - **Fused Gated DeltaNet (`delta.glsl`)**: causal depthwise conv1d + SiLU + L2Norm + 4x-unrolled Gated Delta recurrence + gated RMSNorm in one dispatch, keeping q/k/v in registers and reading the contiguous `[qkv,z,b,a]` in_proj layout.
-- **Wave64 matrix-vector kernels**: compile-time WIDTH/LANES/ELEMS variants (8 elements/lane for 1024/2048, 4 for 640, partial-unroll for 6144), FP32 scales, Q4 per-row head scales, full unroll for small widths.
+- **Wave64 matrix-vector kernels**: compile-time WIDTH/LANES/ELEMS variants (8 elements/lane for 1024/2048/1536/4096/768/1408, 4 for 640, partial-unroll for 6144), FP32 scales, Q4 per-row head scales, multi-row head caching for Pascal, full unroll for small widths.
 - **Precomputed RoPE tables** shared per weight bank; specialized attention/merge kernels by head dimension and architecture.
 - **8-token batched prefill and batched decode** chained on one Vulkan queue with a ring-safe KV layout (`win+8`).
 - **GPU-resident sampling and BF16 rerank**: O(1) repetition penalty and min-p Gumbel-Max in `final.spv`; one candidate per 64 rows re-scored with BF16 embeddings and inverse channel scales before sampling.
@@ -169,11 +185,12 @@ curl http://127.0.0.1:8000/v1/chat/completions `
 ├── models_spec/
 │   ├── gemma3/              # Gemma metadata and graph layer definition
 │   ├── qwen3_5/             # Dense and MoE metadata and graph layer definitions
+│   ├── pascal/              # Pascal Mini (recurrent MoE) metadata and graph layer
 │   ├── shared/              # Bank layout, common shaders and dispatch compiler
 │   └── profiles.py          # Family selection and memory estimates
 ├── engine/                  # Protocol and banked v2 executor
 ├── tools/                   # Shader compiler (shaders.py) and benchmark/tuning utilities
-├── tests/                   # CPU FP32 reference validators (reference.py, evaluate.py, qwen3_5_validate.py)
+├── tests/                   # CPU FP32 reference validators (reference.py, evaluate.py, qwen3_5_validate.py, pascal_validate.py)
 ├── reports/                 # Benchmark and validation logs
 └── docs/art/                # Monolith SVG artwork and badges
 ```
@@ -184,7 +201,7 @@ curl http://127.0.0.1:8000/v1/chat/completions `
 
 ### Validation & benchmarks
 
-Packs for Gemma 3 270M and Qwen3.5-2B are generated into `models/` (`bf16`, `q8`, `mixed`, `q4`, ctx 8192). CPU validation additionally needs the original weights; generate the Gemma reference first with `tests/reference.py`.
+Packs for Gemma 3 270M, Qwen3.5-2B and Pascal Mini Base are generated into `models/` (`bf16`, `q8`, `mixed`, `q4`, ctx 8192). CPU validation additionally needs the original weights; generate the Gemma reference first with `tests/reference.py` and download Pascal Mini for `tests/pascal_validate.py`.
 
 ```powershell
 python prepare.py --tests
@@ -192,8 +209,9 @@ python prepare.py --tests
 python tests/reference.py
 python tests/evaluate.py --check-only      # Gemma 3 270M validation (4 modes)
 python tests/qwen3_5_validate.py           # Qwen3.5-2B BF16 validation
+python tests/pascal_validate.py            # Pascal Mini Base BF16 + pack validation
 python tests/operators.py                  # v2 kernel operators (GQA/DeltaNet/MoE)
-python tests/layouts.py                    # 13 profiles x 4 precisions
+python tests/layouts.py                    # 14 profiles x 4 precisions
 python tests/shards.py                     # sharded checkpoint conversion
 python tests/large_smoke.py                # 4B synthetic Q4 graph smoke
 python benchmark.py                        # Gemma 3 4-mode benchmark
@@ -211,4 +229,4 @@ Clone **[Duna](https://github.com/MonolithGG/duna)** as a sibling directory name
 python build.py
 ```
 
-Compiles 560 shared SPIR-V pipelines via [`tools/shaders.py`](tools/shaders.py), links the banked v2 runtime against Duna, and runs a quick smoke benchmark when a pack is present.
+Compiles 695 shared SPIR-V pipelines via [`tools/shaders.py`](tools/shaders.py), links the banked v2 runtime against Duna, and runs a quick smoke benchmark when a pack is present.

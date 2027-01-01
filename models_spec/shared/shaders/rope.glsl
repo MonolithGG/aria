@@ -9,10 +9,12 @@ void main(){
  uint tab=p[8]+pos*rd, halfRot=rd/2u;
 #if HEAD_DIM==256 && ROT_DIM==256
  float v0=s[src+lid],v1=s[src+lid+64u],v2=s[src+lid+128u],v3=s[src+lid+192u];
+#ifndef SKIP_NORM
  float sum=v0*v0+v1*v1+v2*v2+v3*v3;
  float inv=inversesqrt(subgroupAdd(sum)/float(d)+1e-6);
  uint nw=p[0]+(key?d:0u);
  v0*=inv*wf(nw+lid); v1*=inv*wf(nw+lid+64u); v2*=inv*wf(nw+lid+128u); v3*=inv*wf(nw+lid+192u);
+#endif
  float c0=wf(tab+lid),s0=wf(tab+halfRot+lid);
  float a0=v0; v0=a0*c0-v2*s0; v2=v2*c0+a0*s0;
  float c1=wf(tab+lid+64u),s1=wf(tab+halfRot+lid+64u);
@@ -24,19 +26,23 @@ void main(){
  }
 #elif HEAD_DIM==128 && ROT_DIM==128
  float v0=s[src+lid],v1=s[src+lid+64u];
+#ifndef SKIP_NORM
  float inv=inversesqrt(subgroupAdd(v0*v0+v1*v1)/float(d)+1e-6);
  uint nw=p[0]+(key?d:0u);
  v0*=inv*wf(nw+lid); v1*=inv*wf(nw+lid+64u);
+#endif
  float c=wf(tab+lid),sn=wf(tab+halfRot+lid);
  float a=v0; v0=a*c-v1*sn; v1=v1*c+a*sn;
  s[dst+lid]=v0; s[dst+lid+64u]=v1;
  if(key){ s[dst+nk*d+lid]=s[V+h*d+lid]; s[dst+nk*d+lid+64u]=s[V+h*d+lid+64u]; }
 #elif HEAD_DIM==256 && ROT_DIM==64
  float v0=s[src+lid],v1=s[src+lid+64u],v2=s[src+lid+128u],v3=s[src+lid+192u];
+#ifndef SKIP_NORM
  float sum=v0*v0+v1*v1+v2*v2+v3*v3;
  float inv=inversesqrt(subgroupAdd(sum)/float(d)+1e-6);
  uint nw=p[0]+(key?d:0u);
  v0*=inv*wf(nw+lid); v1*=inv*wf(nw+lid+64u); v2*=inv*wf(nw+lid+128u); v3*=inv*wf(nw+lid+192u);
+#endif
  uint k=lid&31u;
  float c=wf(tab+k),sn=wf(tab+halfRot+k);
  v0=v0*c+(lid<32u?-1.:1.)*subgroupShuffleXor(v0,32u)*sn;

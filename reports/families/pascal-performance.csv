@@ -1,0 +1,9 @@
+device,driver,mode,prompt_tokens,generated,first_ms,prompt_tps,decode_tps,definition
+AMD Radeon RX 580 2048SP,Vulkan 26.12.1,q4,5,129,12.4569,401.38,393.93,median incl readback+IPC; 16-token decode batch
+AMD Radeon RX 580 2048SP,Vulkan 26.12.1,mixed,5,129,14.3123,349.35,345.54,median incl readback+IPC; 16-token decode batch
+AMD Radeon RX 580 2048SP,Vulkan 26.12.1,q8,5,129,14.4588,345.81,329.25,median incl readback+IPC; 16-token decode batch
+AMD Radeon RX 580 2048SP,Vulkan 26.12.1,bf16,5,129,21.1401,236.52,209.36,median incl readback+IPC; 16-token decode batch
+AMD Radeon RX 580 2048SP,Vulkan 26.12.1,q4,121,129,184.899,654.41,371.22,median incl readback+IPC; 8-token batched prefill; 16-token decode batch
+AMD Radeon RX 580 2048SP,Vulkan 26.12.1,mixed,121,129,207.011,584.51,334.96,median incl readback+IPC; 8-token batched prefill; 16-token decode batch
+AMD Radeon RX 580 2048SP,Vulkan 26.12.1,q8,121,129,206.663,585.49,318.84,median incl readback+IPC; 8-token batched prefill; 16-token decode batch
+AMD Radeon RX 580 2048SP,Vulkan 26.12.1,bf16,121,129,283.384,426.98,202.18,median incl readback+IPC; 8-token batched prefill; 16-token decode batch

@@ -16,10 +16,12 @@ def test_layouts():
                 while n>65535 and n%2==0:n//=2
                 assert 0<n<=65535,(name,OPS[op],n)
             kinds=[OPS[r[0]] for r in graph.ops]
-            assert kinds.count('attention')==(c['num_hidden_layers']//4 if arch else c['num_hidden_layers'])
-            assert kinds.count('route')==(c['num_hidden_layers'] if c.get('num_experts') else 0)
+            expected_att = c['num_hidden_layers']//4 if arch==1 else c['num_hidden_layers']
+            expected_route = (c['num_recurrent_layers']*c['default_num_loops']) if arch==2 else (c['num_hidden_layers'] if c.get('num_experts') else 0)
+            assert kinds.count('attention')==expected_att
+            assert kinds.count('route')==expected_route
             if mode=='q4':
                 print(module.__name__,name,'Q4 / 4096 minimum GiB',round((sum(graph.banks)+4*graph.state)/2**30,2))
-    print('PASS 13 profiles x 4 precisions')
+    print('PASS',len(list(configurations())),'profiles x 4 precisions')
 
 if __name__=='__main__':test_layouts()

@@ -26,7 +26,7 @@ void main(){
 #endif
  for(uint step=0;step<STEPS;step++){
   uint i=(lane+step*LANES)*ELEMS;
-#ifndef FIXED_WIDTH
+#if !defined(FIXED_WIDTH) || defined(BOUNDS)
   if(i>=width) continue;
 #endif
 #if ELEMS==4
@@ -97,7 +97,7 @@ void main(){
 #endif
  for(uint step=0;step<STEPS;step++){
   uint i=(lane+step*LANES)*ELEMS;
-#ifndef FIXED_WIDTH
+#if !defined(FIXED_WIDTH) || defined(BOUNDS)
   if(i>=width) continue;
 #endif
 #if ELEMS==4

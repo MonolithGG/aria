@@ -15,12 +15,12 @@ class BankedEngine final : public ModelEngine {
     bool useBatch=false, hasCkpt=false, refineOn=true;
     u32 stateWords=0;
     u32 capacity, vocab, batch;
-    bool qwen;
+    bool qwen, pascal;
     SamplingConfig sampling{};
     std::vector<float> io;
     std::vector<u32> ckptTokens;
     bool eos(u32 token) const {
-        return qwen ? token==248044 || token==248046 : token==1 || token==106;
+        return pascal ? token==0 : (qwen ? token==248044 || token==248046 : token==1 || token==106);
     }
     static bool laned(u32 op){ return (op>=3&&op<=5)||(op>=18&&op<=23); }
     static bool stateBase(u32 off){
@@ -39,10 +39,12 @@ public:
         static constexpr const char* shaders[] = {
             "embed","norm","add","mv16","mv8","mv4","activate","rope","attention","merge",
             "conv","delta","route","mix","advance","maxima","final","rerank",
-            "up16","up8","up4","split16","split8","split4","embednorm"};
+            "up16","up8","up4","split16","split8","split4","embednorm",
+            "reinject","moeup16","moeup8","moeup4","moedown16","moedown8","moedown4"};
         static constexpr const char* bshaders[] = {
             "embedb","normb","addb","mvb16","mvb8","mvb4","activateb","ropeb","attentionb","mergeb",
-            "convb","deltab","","","advanceb","","","","upb16","upb8","upb4","splitb16","splitb8","splitb4","embednormb"};
+            "convb","deltab","routeb","","advanceb","","","","upb16","upb8","upb4","splitb16","splitb8","splitb4","embednormb",
+            "reinjectb","moeupb16","moeupb8","moeupb4","moedownb16","moedownb8","moedownb4"};
         refineOn=refine;
         check(gpu.info().wave==64 && chunk>0 && chunk<=32 && cap>0,"Expected wave64 and valid batch/context");
         std::ifstream f(path,std::ios::binary|std::ios::ate);
@@ -50,8 +52,8 @@ public:
         std::array<u32,512> h{};
         f.seekg(0);
         f.read(reinterpret_cast<char*>(h.data()),sizeof(h));
-        check(f && h[12]==2 && h[10]<=1 && h[13]>=cap,"Invalid graph header");
-        qwen=h[10]==1;
+        check(f && h[12]==2 && h[10]<=2 && h[13]>=cap,"Invalid graph header");
+        qwen=h[10]==1; pascal=h[10]==2;
         vocab=h[17];
         u32 words=h[19],nb=h[20],nc=h[21],body=h[22];
         uint64_t index=h[23]+(uint64_t(h[24])<<32);
@@ -70,7 +72,7 @@ public:
         for(u32 i=0;i<body;i++){
             auto& r=records[i];
             u32 op=r[0];
-            if(op==12||op==13) batchOk=false;
+            if(op==13) batchOk=false;
             if(op>=3&&op<=5&&r[8]!=0) batchOk=false;
             if(op==11 && r[4]!=16) batchOk=false;
             if(op==15||op==16||op==17) batchOk=false;
@@ -130,13 +132,17 @@ public:
             if(std::ifstream("bin/shared/"+n+".spv")) return n;
             return std::string(base);
         };
-        auto resolve=[&](const char* base,u32 lanes,u32 width,bool allowE4){
+        auto resolve=[&](const char* base,u32 lanes,u32 width,bool allowE4,u32 rows_group=0){
             std::string name=shaderName(base,lanes);
+            if(rows_group>1 && width==1536 || rows_group>1 && width==4096 || rows_group>1 && width==768){
+                std::string multi=name+"_w"+std::to_string(width)+"_r"+std::to_string(rows_group);
+                if(std::ifstream("bin/shared/"+multi+".spv")) return multi;
+            }
             if(allowE4 && (width==640||width==6144) && lanes!=0){
                 std::string e4=name+"_w"+std::to_string(width)+"_e4";
                 if(std::ifstream("bin/shared/"+e4+".spv")) return e4;
             }
-            if(width==640||width==1024||width==2048||width==6144){
+            if(width==640||width==1024||width==2048||width==6144||width==1536||width==4096||width==768||width==1408){
                 std::string specialized=name+"_w"+std::to_string(width);
                 if(std::ifstream("bin/shared/"+specialized+".spv")) name=specialized;
             }
@@ -150,7 +156,8 @@ public:
             if(op==17 && !refine && r[7]==0) continue;
             while(x>65535 && x%2==0){x/=2;y*=2;}
             std::string name;
-            if(laned(op)) name=resolve(shaders[op],r[18],r[5],true);
+            u32 rg=(op>=3&&op<=5&&r[8]==0)?r[10]:0;
+            if(laned(op)) name=resolve(shaders[op],r[18],r[5],true,rg);
             else if(op==1) name=resolve(shaders[op],0,r[4],false);
             else if(op==24) name=resolve(shaders[op],0,r[5],false);
             else if(op==7) name=ropeName(shaders[op],r);
