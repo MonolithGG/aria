@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react'
 import { ArrowUp, Square } from 'lucide-react'
 import type { ModelInfo } from './types'
 import type { Translate } from './i18n'
@@ -34,15 +33,6 @@ export default function Composer({
   contextPercent: number
   t: Translate
 }) {
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-
-  useEffect(() => {
-    const node = textareaRef.current
-    if (!node) return
-    node.style.height = 'auto'
-    node.style.height = Math.min(node.scrollHeight, 200) + 'px'
-  }, [value])
-
   function submit() {
     if (!streaming && !disabled && value.trim()) onSend()
   }
@@ -59,7 +49,6 @@ export default function Composer({
       )}
       <div className={`chat-composer ${streaming ? 'is-streaming' : ''} ${disabled ? 'is-disabled' : ''}`}>
         <textarea
-          ref={textareaRef}
           value={value}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={(event) => {
