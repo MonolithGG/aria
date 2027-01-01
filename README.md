@@ -37,7 +37,7 @@ python aria.py info qwen4.aria
 python aria.py run qwen4.aria "The capital of France is" --greedy
 ~~~
 
-**Memory planning.** The profiles command builds the same dispatch layout using shape-only views. Its VRAM estimates cover the v2 weight banks, scratch buffers and cache. Leave room for driver allocations and other processes. At 4,096 positions Q4, the 4B estimates are 3.67 GiB for Gemma and 3.69 GiB for Qwen. Qwen 9B needs at least 8.25 GiB. All experts must fit in VRAM even though each token activates only a subset. There is no CPU offload. The loader checks physical GPU capacity before uploading the banks.
+**Memory planning.** The profiles command builds the same dispatch layout using shape-only views. Its VRAM estimates cover the v2 weight banks, scratch buffers and cache. Leave room for driver allocations and other processes. At 4,096 positions Q4, the 4B estimates are 3.59 GiB for Gemma and 3.57 GiB for Qwen. Qwen 9B needs at least 8.03 GiB. All experts must fit in VRAM even though each token activates only a subset. There is no CPU offload. The loader checks physical GPU capacity before uploading the banks.
 
 **Execution.** The [v2 packer](models_spec/shared/graph.py) resolves tensor shapes and encodes a reusable sequence of Duna dispatches. It splits large projections across 512 MiB banks and fuses QKV, gate+up+activation, in_proj, conv+DeltaNet, embedding+RMSNorm and residual+norm chains. The [C++ executor](engine/banked.hpp) keeps the weights and state on one wave64 Vulkan device. Prefill chains groups of eight sequential positions. Decoding batches control readback. The quantized head rechecks one winner per 64 rows with BF16 weights by default. Q4 uses 64-column scales in the body and per-row scales (with channel scaling) in the output head; Q8 uses per-row scales; mixed combines a Q8 body with a Q4 output head. Legacy v1 packs and dedicated engines were removed; repack from local weights with `python aria.py pack`.
 
@@ -47,31 +47,30 @@ python aria.py run qwen4.aria "The capital of France is" --greedy
 
 ---
 
-## Reference measurements on RX 580 2048SP (historical v1 runs)
+## Performance on RX 580 2048SP (banked v2)
 
-Measured on **AMD Radeon RX 580 2048SP 8 GiB** (32 CUs, Vulkan driver `26.12.1`, `187.3 GB/s` effective VRAM bandwidth). Greedy 129-token benchmarks (median decode speed across the 128 tokens following the first, including batch readback and C++ IPC).
+Measured on **AMD Radeon RX 580 2048SP 8 GiB** (32 CUs, wave64, Vulkan driver `26.12.1 (AMD proprietary shader compiler)`). Greedy decoding; decode speed is the median tokens/s across the generated tokens after the first, including batch readback and C++ IPC (load and tokenization excluded). Reports: [`reports/aria-performance.csv`](reports/aria-performance.csv), [`reports/aria-correctness.csv`](reports/aria-correctness.csv); older v1 reports are kept in [`reports/v01/`](reports/v01/).
 
-### Qwen3.5-2B (`"The capital of France is"`, 129 tokens)
+### Gemma 3 270M (`129` generated tokens, prompts of 6 / 7 / 122 tokens)
 
-| Mode | Body / Vocab | Load time | Time to first token | Decode speed | % of VRAM ceiling |
+| Mode | Body / Vocab | Load | TTFT 6 / 7 / 122 tok | Decode tok/s (6 / 7 / 122) | Exact prefixes* |
 | --- | --- | ---: | ---: | ---: | ---: |
-| **`q4`** | Q4 / Q4 + BF16 rerank (3,880 cand.) | `4.48 s` | `38.54 ms` | **`101.51 tok/s`** | 57.5% |
-| **`mixed`** *(default)* | Q8 / Q4 + BF16 rerank (3,880 cand.) | `7.71 s` | `57.63 ms` | **`73.68 tok/s`** | 65.9% |
-| **`q8`** | Q8 / Q8 + BF16 rerank (3,880 cand.) | `6.69 s` | `59.87 ms` | **`67.02 tok/s`** | 69.0% |
-| **`bf16`** | BF16 / BF16 | `9.98 s` | `103.18 ms` | **`41.54 tok/s`** | **78.6%** |
+| **`q4`** | Q4 / Q4 + BF16 rerank | `1.11 s` | `10.06 / 11.49 / 92.89 ms` | **`463.7 / 464.2 / 423.6`** | 13 / 51 |
+| **`q8`** | Q8 / Q8 + BF16 rerank | `1.26 s` | `11.36 / 13.23 / 100.18 ms` | **`371.5 / 369.9 / 333.5`** | 46 / 51 |
+| **`mixed`** *(default)* | Q8 / Q4 + BF16 rerank | `1.13 s` | `10.65 / 12.49 / 95.64 ms` | **`436.9 / 435.7 / 400.3`** | 31 / 51 |
+| **`bf16`** | BF16 / BF16 | `1.14 s` | `14.46 / 16.52 / 103.95 ms` | **`261.0 / 260.1 / 247.7`** | **51 / 51** |
 
-- **Numerical validation (`bf16` vs. CPU FP32 reference)**: across all `248,320` logits after 24 hybrid layers, exact top-1 match (`11751`), max absolute error **`0.000009`**, mean error `0.000001`, cosine similarity **`1.00000000`** ([`tests/qwen3_5_validate.py`](tests/qwen3_5_validate.py)).
+<sub>* Against the Transformers FP32 CPU reference across 5 prompts up to 552 tokens (`1,310,720` BF16 logits; BF16 max abs error `4.2e-5`, mean `1.3e-5`, cosine `1.000000`). Quantized modes keep the BF16 rerank on by default; q8/mixed/q4 cosine against the reference stays at `>=0.9994 / >=0.9870 / >=0.9428` with exact top-1 on every case.</sub>
 
-### Gemma 3 270M (`"A cidade de São Paulo é"`, 129 tokens)
+### Qwen3.5-2B (`"The capital of France is"`, 129 tokens, ctx 1024)
 
-| Mode | Body / Vocab | Load time | Time to first token | Decode speed | Exact prefixes* |
-| --- | --- | ---: | ---: | ---: | ---: |
-| **`q4`** *(experimental)* | Q4 / Q4 + BF16 rerank (4,096 cand.) | `1.20 s` | `10.83 ms` | **`467.07 tok/s`** | 15 / 51 |
-| **`q8`** | Q8 / Q8 + BF16 rerank (4,096 cand.) | `1.45 s` | `12.23 ms` | **`373.26 tok/s`** | **46 / 51** |
-| **`mixed`** *(default)* | Q8 / Q4 + BF16 rerank (4,096 cand.) | `1.27 s` | `12.01 ms` | **`434.69 tok/s`** | **46 / 51** |
-| **`bf16`** | BF16 / BF16 | `1.31 s` | `16.53 ms` | **`252.37 tok/s`** | **51 / 51** |
+| Mode | Body / Vocab | Decode tok/s | Notes |
+| --- | --- | ---: | --- |
+| **`q4`** | Q4 / Q4 + BF16 rerank (3,880 cand.) | **`96.2`** | 5-run median, incl. readback + IPC; 65-token runs: 97-101 tok/s |
+| **`bf16`** | BF16 / BF16 | **`43.6`** | 5-run median; 65-token runs: ~44 tok/s |
 
-<sub>* Validated against Transformers 4.55.4 (FP32 CPU) across 5 prompts up to 552 tokens (`1,310,720` BF16 logits; max absolute error `0.000044`, cosine `1.000000`). Full v0.1 reports in [`reports/v01/`](reports/v01/).</sub>
+- **Numerical validation**: BF16 v2 matches the CPU FP32 reference (exact top-1 `11751`, max abs error `~9e-6`, cosine `1.00000000`; [`tests/qwen3_5_validate.py`](tests/qwen3_5_validate.py)). Quantized v2 logits match the previous engine with cosine `1.000000` after channel scaling and BF16 rerank.
+- **Prefix cache (ctx 512, single extension measurement)**: reusing the resident prefix cuts TTFT from `153.0 -> 20.3 ms` (Qwen q4), `30.2 -> 5.9 ms` (Gemma mixed) and `34.4 -> 7.8 ms` (Gemma bf16).
 
 ---
 
@@ -185,15 +184,19 @@ curl http://127.0.0.1:8000/v1/chat/completions `
 
 ### Validation & benchmarks
 
-Prepare all four local Gemma packs before the full benchmark. CPU validation additionally needs original weights. Generate the Gemma reference first with tests/reference.py.
+Packs for Gemma 3 270M and Qwen3.5-2B are generated into `models/` (`bf16`, `q8`, `mixed`, `q4`, ctx 8192). CPU validation additionally needs the original weights; generate the Gemma reference first with `tests/reference.py`.
 
 ```powershell
 python prepare.py --tests
 # Activate .venv with .venv/Scripts/Activate.ps1 or source .venv/bin/activate
 python tests/reference.py
-python tests/evaluate.py --check-only      # Gemma 3 270M validation
+python tests/evaluate.py --check-only      # Gemma 3 270M validation (4 modes)
 python tests/qwen3_5_validate.py           # Qwen3.5-2B BF16 validation
-python benchmark.py                                           # Gemma 3 4-mode benchmark
+python tests/operators.py                  # v2 kernel operators (GQA/DeltaNet/MoE)
+python tests/layouts.py                    # 13 profiles x 4 precisions
+python tests/shards.py                     # sharded checkpoint conversion
+python tests/large_smoke.py                # 4B synthetic Q4 graph smoke
+python benchmark.py                        # Gemma 3 4-mode benchmark
 ```
 
 ### Building
@@ -208,4 +211,4 @@ Clone **[Duna](https://github.com/MonolithGG/duna)** as a sibling directory name
 python build.py
 ```
 
-Compiles 261 SPIR-V pipelines (120 Gemma, 123 Qwen, 18 shared) via [`tools/shaders.py`](tools/shaders.py), links the native runtime against Duna, and runs a quick smoke benchmark when a pack is present.
+Compiles 560 shared SPIR-V pipelines via [`tools/shaders.py`](tools/shaders.py), links the banked v2 runtime against Duna, and runs a quick smoke benchmark when a pack is present.
