@@ -20,6 +20,7 @@ class Bundle:
     variant: str = ''
     vocab: int = 0
     memory: int = 0
+    chat: bool = False
 
     def tokenizer(self, folder=None):
         from tokenizers import Tokenizer
@@ -34,6 +35,7 @@ class Bundle:
 
     def __str__(self):
         return (f'{self.family} {self.variant}  {self.mode} ctx={self.capacity} portable v2 '
+                f'chat={"yes" if self.chat else "no"} '
                 f'VRAM >= {self.memory/2**30:.2f} GiB  {self.path}')
 
 def inspect(path):
@@ -50,6 +52,7 @@ def inspect(path):
         if h[12] != 2:
             raise ValueError(f'Legacy v1 pack is no longer supported; repack from local weights: {path}')
         require(h[10] in FAMILIES)
+        require(h[15] in (0, 1, 2))
         family = FAMILIES[h[10]]
         from models_spec.profiles import gemma, qwen, pascal
         profiles = (qwen if h[10] == 1 else pascal if h[10] == 2 else gemma).SHAPES
@@ -61,8 +64,17 @@ def inspect(path):
         require(h[17] in ((248320,) if h[10] == 1 else (49152,) if h[10] == 2 else (262144, 262208)))
         require(size == end + h[14] and 2048 < index and end == index + 4 * (h[20] + 19 * h[21]))
         require(0 < h[20] <= 8192 and 0 < h[22] < h[21] <= 100000 and 800000 <= h[19] <= 0x1fffffff)
+        if h[15] == 2:
+            chat = True
+        elif h[15] == 1:
+            chat = False
+        else:
+            # Legacy packs without capability metadata: infer from the pack name.
+            lname = path.name.lower()
+            chat = (any(tag in lname for tag in ('-it', '_it', 'instruct', 'chat'))
+                    or (family == 'qwen3_5' and 'base' not in lname))
         return Bundle(path, family, MODES[h[0]], h[13], end, h[14], name, h[17],
-                      index - 2048 + 4 * (h[19] + h[13] + 17))
+                      index - 2048 + 4 * (h[19] + h[13] + 17), chat=chat)
 
 def available():
     for root in (ROOT / 'models', ROOT / 'cache'):

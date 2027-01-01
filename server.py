@@ -1,4 +1,4 @@
-"""OpenAI-compatible HTTP API server for Aria (/v1/chat/completions, /v1/completions, /v1/models)."""
+"""Capability-aware OpenAI-compatible HTTP API server for Aria (/v1/completions, /v1/chat/completions, /v1/models)."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json, sys, threading, time, uuid
 
@@ -56,10 +56,7 @@ def format_chat(family: str, messages: list, enable_thinking: bool = True) -> tu
         out.append('<start_of_turn>model\n')
         return ''.join(out), ['<end_of_turn>']
 
-    # Generic fallback
-    out = [f"{msg.get('role', 'user')}: {_extract_text(msg.get('content', ''))}\n" for msg in messages]
-    out.append('assistant:')
-    return ''.join(out), []
+    raise ValueError(f'Chat template is not available for family {family!r}; use POST /v1/completions with a text prompt.')
 
 def split_thinking(text: str) -> tuple[str | None, str]:
     start = text.find('<think>')
@@ -148,6 +145,10 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
     created_at = int(time.time())
     model_id = ai.model.name
     context_length = getattr(ai, 'context', ai.spec.CAPACITY)
+    chat_capable = bool(getattr(ai, 'chat', False))
+    capabilities = ['completions'] + (['chat.completions'] if chat_capable else [])
+    endpoints = ['/v1/completions'] + (['/v1/chat/completions'] if chat_capable else [])
+    model_kind = 'chat' if chat_capable else 'completion'
     if default_max_tokens is None:
         default_max_tokens = getattr(ai, 'max_output_tokens', None)
     default_max = int(default_max_tokens) if default_max_tokens is not None else None
@@ -215,6 +216,10 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                     'mode': ai.mode,
                     'device': ai.device,
                     'context_length': context_length,
+                    'chat': chat_capable,
+                    'model_kind': model_kind,
+                    'capabilities': capabilities,
+                    'endpoints': endpoints,
                 })
                 return
             if not self._check_auth():
@@ -228,6 +233,10 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                         'created': created_at,
                         'owned_by': 'monolith',
                         'context_length': context_length,
+                        'chat': chat_capable,
+                        'model_kind': model_kind,
+                        'capabilities': capabilities,
+                        'endpoints': endpoints,
                     }],
                 })
                 return
@@ -238,6 +247,9 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                 return
             path = self.path.split('?', 1)[0]
             if path in ('/v1/chat/completions', '/chat/completions'):
+                if not chat_capable:
+                    self._send_error(400, 'This model is a completion-only base model and does not support /v1/chat/completions. Use POST /v1/completions with a text prompt instead.')
+                    return
                 self._handle_chat()
             elif path in ('/v1/completions', '/completions'):
                 self._handle_completion()
@@ -444,8 +456,13 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
     base = f'http://{host}:{port}'
     print(f'Aria API server listening on {base}', file=sys.stderr)
     print(f'  Model:   {model_id} ({ai.family}, {ai.mode}) on {ai.device}', file=sys.stderr)
-    print(f'  Context: {context_length} tokens | Max output: {default_max if default_max is not None else "unlimited (until EOS)"} | Thinking: {"on" if default_thinking else "off"}', file=sys.stderr)
-    print(f'  Routes:  GET {base}/v1/models | POST {base}/v1/chat/completions | POST {base}/v1/completions | GET {base}/health', file=sys.stderr, flush=True)
+    if chat_capable:
+        print(f'  API:     chat-capable | Thinking: {"on" if default_thinking else "off"}', file=sys.stderr)
+    else:
+        print('  API:     completion-only (base model; chat completions disabled)', file=sys.stderr)
+    print(f'  Context: {context_length} tokens | Max output: {default_max if default_max is not None else "unlimited (until EOS)"}', file=sys.stderr)
+    route_text = ' | '.join([f'GET {base}/v1/models'] + [f'POST {base}{p}' for p in endpoints] + [f'GET {base}/health'])
+    print(f'  Routes:  {route_text}', file=sys.stderr, flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

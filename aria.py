@@ -13,13 +13,14 @@ from bundle import available, inspect, select
 
 class Aria:
     def __init__(self, model=None, mode=None, params=None, exe=ENGINE, rerank=True,
-                 context=None, max_output_tokens=None, pack_file=None, batch=None):
+                 context=None, max_output_tokens=None, pack_file=None, batch=None, chat=None):
         item, folder = select(model, mode, context, pack_file)
         self.model = item.path
         self.family = item.family
         self.spec = get_spec(self.family)
         self.vocab = item.vocab or self.spec.VOCAB
-        self.eos = (1,106) if item.variant and item.family=="gemma3" else self.spec.EOS_IDS
+        self.chat = item.chat if chat is None else bool(chat)
+        self.eos = (1,106) if self.chat and item.family=="gemma3" else self.spec.EOS_IDS
         self.context = item.capacity if context is None else context
         mode = item.mode
         self.max_output_tokens = None if max_output_tokens is None else int(max_output_tokens)
@@ -231,7 +232,11 @@ def main():
     parser.add_argument('--min-p', type=float, default=0.05, help='Min-p sampling cutoff (default: 0.05)')
     parser.add_argument('--seed', type=int, default=None, help='RNG seed for reproducible sampling')
     parser.add_argument('--greedy', action='store_true', help='Force pure greedy decoding (argmax)')
-    parser.add_argument('--serve', action='store_true', help='Start OpenAI-compatible HTTP API server (/v1/chat/completions)')
+    parser.add_argument('--serve', action='store_true', help='Start OpenAI-compatible HTTP API server (/v1/completions; /v1/chat/completions for chat-capable packs)')
+    chat = parser.add_mutually_exclusive_group()
+    chat.add_argument('--chat', dest='chat', action='store_true', help='Force chat-capable API mode')
+    chat.add_argument('--no-chat', dest='chat', action='store_false', help='Force completion-only API mode')
+    parser.set_defaults(chat=None)
     parser.add_argument('--host', default='127.0.0.1', help='Server bind host (default: 127.0.0.1)')
     parser.add_argument('--port', type=int, default=8000, help='Server listen port (default: 8000)')
     parser.add_argument('--api-key', default=None, help='Optional Bearer API key for --serve')
@@ -239,7 +244,8 @@ def main():
     a = parser.parse_args(args)
     out_tokens = a.max_output_tokens or a.tokens
     with Aria(a.model, a.mode, a.params, rerank=not a.no_rerank, context=a.context,
-              max_output_tokens=a.max_output_tokens, pack_file=a.pack_file, batch=a.batch) as ai:
+              max_output_tokens=a.max_output_tokens, pack_file=a.pack_file, batch=a.batch,
+              chat=a.chat) as ai:
         print(f'Aria ({ai.family}) | {ai.device} | {ai.mode} | ctx={ai.context} | rerank={"on" if ai.rerank else "off"} | {ai.load_time:.2f} s to load', file=sys.stderr)
         if a.serve:
             from server import serve

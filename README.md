@@ -120,7 +120,7 @@ The packer also runs as **python pack.py**. Choose bf16, q8, mixed (default), or
 
 ### Pack format
 
-Aria uses only the portable banked v2 format. The first 512 little-endian uint32 words describe the pack; words 12-14 store format version (`2`), maximum context and tokenizer byte count. Then come the weight banks, a directory of dispatch records and the trailing tokenizer.json. Only the weight banks are uploaded to VRAM. Legacy v1 files are rejected with an explicit error; repack them from their original local weights folder. Use trusted packs from the same model family and tokenizer revision.
+Aria uses only the portable banked v2 format. The first 512 little-endian uint32 words describe the pack; words 12-15 store format version (`2`), maximum context, tokenizer byte count and chat capability (`1` = completion-only base model, `2` = chat-capable; legacy `0` is inferred from the filename). The packer sets this automatically from `tokenizer_config.json` `chat_template`; `--chat`/`--no-chat` override it. Then come the weight banks, a directory of dispatch records and the trailing tokenizer.json. Only the weight banks are uploaded to VRAM. Legacy v1 files are rejected with an explicit error; repack them from their original local weights folder. Use trusted packs from the same model family and tokenizer revision.
 
 ### Sampling & decoding flags
 
@@ -146,22 +146,36 @@ Start a local OpenAI-compatible HTTP server (zero extra dependencies) with `--se
 ```powershell
 python aria.py serve qwen.aria
 python aria.py serve qwen.aria --port 8080 --no-think
+python aria.py serve models/pascal-mini-base-bf16-ctx8192.aria --port 8000
 python aria.py serve gemma.aria --port 8000 --api-key my-secret
 ```
 
+The server is **capability-aware**:
+
+- **Completion-only / base models** (Pascal Mini Base, Gemma 3 base) expose only `POST /v1/completions`; `POST /v1/chat/completions` returns HTTP 400 explaining to use `/v1/completions`.
+- **Chat-capable packs** (Qwen3.5 instruct, Gemma 3 IT) expose both `/v1/chat/completions` and `/v1/completions`.
+- `GET /health` and `GET /v1/models` report `chat`, `model_kind` (`chat`/`completion`), `capabilities` and `endpoints`.
+- Capability comes from the pack header (detected from the source tokenizer chat template at pack time); `--chat` / `--no-chat` override it at launch.
+
 | Endpoint | Description |
 | --- | --- |
-| `POST /v1/chat/completions` | Multi-turn chat completions (`system`/`user`/`assistant`), SSE `stream: true`, `max_tokens`/`max_completion_tokens`/`max_output_tokens`, `stop`, `temperature`, `repetition_penalty`, `min_p`, `seed`, `enable_thinking`, `usage`, and `timings`. |
-| `POST /v1/completions` | Text completions (sync and SSE streaming). |
-| `GET /v1/models` | Lists the loaded model and context length. |
-| `GET /health` | Health check with model, family, precision mode, context length, and GPU info. |
+| `POST /v1/chat/completions` | Chat-capable packs only. Multi-turn chat completions (`system`/`user`/`assistant`), SSE `stream: true`, `max_tokens`/`max_completion_tokens`/`max_output_tokens`, `stop`, `temperature`, `repetition_penalty`, `min_p`, `seed`, `enable_thinking`, `usage`, and `timings`. |
+| `POST /v1/completions` | Text completions for every model (sync and SSE streaming). |
+| `GET /v1/models` | Lists the loaded model, context length and capabilities. |
+| `GET /health` | Health check with model, family, precision mode, context length, capabilities and GPU info. |
 
-Example request:
+Example requests:
 
 ```powershell
+# chat-capable model
 curl http://127.0.0.1:8000/v1/chat/completions `
   -H "Content-Type: application/json" `
   -d '{"model":"qwen3.5-2b","messages":[{"role":"user","content":"Hello!"}],"max_tokens":128,"stream":true}'
+
+# completion-only base model
+curl http://127.0.0.1:8000/v1/completions `
+  -H "Content-Type: application/json" `
+  -d '{"model":"pascal-mini-base-bf16-ctx8192.aria","prompt":"A diversidade linguística do Brasil","max_tokens":64,"temperature":0}'
 ```
 
 ---
@@ -180,7 +194,7 @@ curl http://127.0.0.1:8000/v1/chat/completions `
 
 ```text
 ├── aria.py                  # Unified CLI, interactive session, and Python API
-├── server.py                # OpenAI-compatible HTTP API server (/v1/chat/completions)
+├── server.py                # Capability-aware OpenAI-compatible API server (/v1/completions, chat only for chat packs)
 ├── pack.py                  # Offline packer for local weights
 ├── models_spec/
 │   ├── gemma3/              # Gemma metadata and graph layer definition
