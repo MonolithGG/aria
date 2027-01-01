@@ -1,35 +1,36 @@
-# Aria · Family validation
+# Aria · Family validation (banked v2)
 
-AMD Radeon RX 580 2048SP, 8 GiB, wave64, Vulkan 26.12.1. All 243 original SPIR-V files retained their previous SHA-256 values. The two original checkpoints still select their dedicated engines.
+AMD Radeon RX 580 2048SP, 8 GiB, wave64, Vulkan 26.12.1. Aria now runs **only the banked v2 executor**: dedicated v1 engines, packers and shaders were removed, and legacy v1 packs are rejected with a repack message.
 
-| Local weights | Mode | Prompt tokens | Runs | Before, tok/s | After, tok/s | First token after |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Gemma 3 270M | mixed | 7 | 7 | 417.36 | 440.91 | 11.35 ms |
-| Gemma 3 270M | Q4 | 7 | 7 | 450.49 | 476.95 | 10.90 ms |
-| Qwen3.5-2B | Q4 | 5 | 5 | 99.33 | 107.12 | 37.49 ms |
+## Measured results
 
-Warmup used 17 tokens. Each repetition generated 129 greedy tokens with EOS stopping disabled. Gemma used “A cidade de São Paulo é” and Qwen used “The capital of France is”. Median throughput counts the last 128 tokens including GPU readback and C++ IPC. It excludes model load, input tokenization and first-token latency. All repetitions in each group emitted identical IDs.
+Gemma 3 270M, 129 greedy tokens, prompts of 6 / 7 / 122 tokens, medians including batch readback and C++ IPC ([`aria-performance.csv`](aria-performance.csv)):
 
-See [before](family-before.txt) and [after](family-after.txt). A [separate sweep](aria-performance.csv) measured 446.22 tok/s mixed and 450.61 tok/s Q4 on the same Gemma prompt. Variation between rounds precludes attributing a speedup to the reorganization.
+| Mode | Decode tok/s (6 / 7 / 122) | Exact prefixes (5 prompts, up to 552 tokens) | Min cosine vs FP32 CPU |
+| --- | --- | ---: | ---: |
+| BF16 | 261.0 / 260.1 / 247.7 | 51 / 51 (max abs error `4.2e-5`) | 1.000000 |
+| Q8 | 371.5 / 369.9 / 333.5 | 46 / 51 | 0.9994 |
+| Mixed (default) | 436.9 / 435.7 / 400.3 | 31 / 51 | 0.9870 |
+| Q4 | 463.7 / 464.2 / 423.6 | 13 / 51 | 0.9428 |
 
-The [Gemma tests](aria-correctness.csv) matched 51/51 BF16 reference IDs across five prompts including 552 input tokens. The largest absolute error against CPU FP32 was below 0.000045. The [Qwen test](families-qwen.log) matched the CPU top token with maximum absolute error 0.000009. Q4 can still diverge considerably from BF16.
+Qwen3.5-2B, 129 tokens, ctx 1024, 5-run medians: **Q4 96.2 tok/s**, **BF16 43.6 tok/s** (65-token runs: Q4 97-101, BF16 ~44). BF16 matches the CPU FP32 reference (top-1 `11751`, max abs error `~9e-6`, cosine `1.00000000`).
 
-## Banked executor
+Per-op profile on the same card (sum of GPU dispatch medians): Gemma mixed 2112 µs vs 2091 µs for the removed v1 engine (~1% gap); Qwen Q4 9057 µs vs 8642 µs (~5%). End-to-end decode gaps in the same protocol are ~2-6% (Gemma) and ~4-7% (Qwen), within the card's P10-P90 run-to-run spread.
 
-With 1,024 context positions and “The capital of France is”, the [v2 comparison](../../tests/families.py) matched all 17 greedy BF16 IDs from the optimized paths. The maximum absolute differences in first-token logits were 0.00000954 for Gemma and 0.00000573 for Qwen. Qwen Q4 had cosine similarity 0.98017 against the dedicated Q4 engine. Quantization and candidate selection differ.
+## Validation scope
 
-In a diagnostic with 65 tokens and three repetitions, v2 measured 192.5 tok/s for Gemma BF16, 39.9 tok/s for Qwen BF16 and 81.3 tok/s for Qwen Q4. Those numbers describe the small checkpoints only.
+- [`tests/operators.py`](../../tests/operators.py): GPU operators against independent NumPy math - GQA with 128/256 head dims, wrapping sliding ring, DeltaNet with 16/32/48/64 value heads and top-8 routing over 256 synthetic experts; max abs error `< 1.7e-6`.
+- [`tests/layouts.py`](../../tests/layouts.py): 13 profiles x 4 precisions, bank limits and dispatch bounds.
+- [`tests/shards.py`](../../tests/shards.py): two-shard synthetic checkpoints at Gemma 1B and Qwen 0.8B sizes.
+- [`tests/large_smoke.py`](../../tests/large_smoke.py): 4B Q4 synthetic graphs (Gemma and Qwen) at 4096 context.
+- [`tests/families.py`](../../tests/families.py): pack + generate + deterministic greedy decode for local weights.
+- [`tests/evaluate.py`](../../tests/evaluate.py) and [`tests/qwen3_5_validate.py`](../../tests/qwen3_5_validate.py): numerical validation against Transformers/PyTorch FP32 CPU references.
 
-- [Layout checks](../../tests/layouts.py) construct 13 dispatch layouts at 4,096 positions in all four modes. They check bank sizes, dispatch limits and attention and routing schedules.
-- [Operator checks](../../tests/operators.py) compare GPU results with independent NumPy calculations. GQA with 128 and 256 dimensions, a wrapping sliding ring, DeltaNet with 32, 48 and 64 value heads and top-8 routing over 256 synthetic experts had maximum absolute error below 0.0000017.
-- [Sharded fixtures](../../tests/shards.py) exercise conversion, tokenizer packaging, loading and a known output token using two synthetic shards at Gemma 1B and Qwen 0.8B sizes.
-- [Large synthetic graphs](../../tests/large_smoke.py) exercise both 4B memory layouts with a controlled output token. These fixtures have no linguistic content.
+Only Gemma 3 270M and Qwen3.5-2B have trained local weights; other banked profiles (1B/4B/12B/27B, Qwen 0.8B/4B/9B/27B and MoE) have layout/operator/synthetic coverage but no measured language quality or throughput. All weight banks must fit in one GPU (no CPU offload).
 
-Only Gemma 3 270M and Qwen3.5-2B had trained weights available. The other profiles have no measured language quality or throughput. All weight banks must fit on one GPU.
+## Reproduction
 
-### Reproduction
-
-Run from the Aria repository after running python prepare.py --tests and activating .venv. The weight comparisons require the original local folders and their corresponding optimized packs. The synthetic shard and large-layout tests create temporary multi-GiB files.
+Run from the Aria repository after `python prepare.py --tests` and activating `.venv`:
 
 ~~~powershell
 python build.py
@@ -38,7 +39,6 @@ python tests/operators.py
 python tests/shards.py
 python tests/large_smoke.py
 python tests/families.py gemma3 bf16
-python tests/families.py qwen3_5 bf16
 python tests/families.py qwen3_5 q4
 python tests/reference.py
 python tests/evaluate.py --check-only
@@ -46,8 +46,4 @@ python tests/qwen3_5_validate.py
 python benchmark.py
 ~~~
 
-## Machine interruption
-
-The [4B synthetic runs](large-smoke.txt) passed on both architectures, and the [two-shard tests](shards.txt) passed on the smaller synthetic fixtures. No synthetic runs are included in the performance table.
-
-Duna's quick suite passed 181 Vulkan and 76 GCN kernel/shape cases. A separate full Duna run was interrupted by a Windows reboot after 144 of 151 benchmark records. Its last logged stage was GCN SGEMM 2048. The cause was not established. The previous complete profile was restored, and the partial run was excluded from the results above.
+Historical v0.1/v1 reports are preserved under [`../v01/`](../v01/). Duna's quick suite passes 181 Vulkan and 76 GCN kernel/shape cases with transfer, sequence, API and PyTorch tests.
