@@ -150,8 +150,8 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
     context_length = getattr(ai, 'context', ai.spec.CAPACITY)
     if default_max_tokens is None:
         default_max_tokens = getattr(ai, 'max_output_tokens', None)
-    default_max = int(default_max_tokens) if default_max_tokens is not None else 512
-    if default_max < 1:
+    default_max = int(default_max_tokens) if default_max_tokens is not None else None
+    if default_max is not None and default_max < 1:
         raise ValueError('Default max tokens must be at least 1.')
 
     class Handler(BaseHTTPRequestHandler):
@@ -247,12 +247,16 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
         def _sampling_args(self, req: dict, prompt_ids: list[int], extra_stops: list[str]):
             max_tok = req.get('max_completion_tokens')
             if max_tok is None:
-                max_tok = req.get('max_tokens', req.get('max_output_tokens', default_max))
-            max_tok = int(max_tok) if max_tok is not None else default_max
+                max_tok = req.get('max_tokens', req.get('max_output_tokens'))
             avail = context_length - len(prompt_ids)
             if avail < 1:
                 raise ValueError(f'Prompt length ({len(prompt_ids)}) exceeds context ({context_length}).')
-            count = max(1, min(max_tok, avail))
+            if max_tok is None:
+                # Unlimited by default: generate until EOS, bounded only by the
+                # remaining context (and any model-level output ceiling).
+                count = avail if default_max is None else min(default_max, avail)
+            else:
+                count = max(1, min(int(max_tok), avail))
             temp = float(req.get('temperature', default_temp))
             rep = float(req.get('repetition_penalty', default_rep))
             rep_win = int(req.get('repetition_window', 64))
@@ -440,7 +444,7 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
     base = f'http://{host}:{port}'
     print(f'Aria API server listening on {base}', file=sys.stderr)
     print(f'  Model:   {model_id} ({ai.family}, {ai.mode}) on {ai.device}', file=sys.stderr)
-    print(f'  Context: {context_length} tokens | Max output: {default_max} | Thinking: {"on" if default_thinking else "off"}', file=sys.stderr)
+    print(f'  Context: {context_length} tokens | Max output: {default_max if default_max is not None else "unlimited (until EOS)"} | Thinking: {"on" if default_thinking else "off"}', file=sys.stderr)
     print(f'  Routes:  GET {base}/v1/models | POST {base}/v1/chat/completions | POST {base}/v1/completions | GET {base}/health', file=sys.stderr, flush=True)
     try:
         httpd.serve_forever()
