@@ -35,17 +35,24 @@ def smoke(arch):
                 base=2048+sum(g.banks[:bank])
                 if OPS[op]=='norm':
                     # The graph stores RMS scale after adding the residual unit offset.
+                    # Chained Gemma norms keep two consecutive weight vectors.
                     f.seek(base+4*p[0])
-                    np.ones(p[1],dtype='<f4').tofile(f)
+                    np.ones(p[1]*(2 if p[5]==2 else 1),dtype='<f4').tofile(f)
+                if OPS[op]=='embednorm':
+                    f.seek(base+4*p[1])
+                    np.ones(p[2],dtype='<f4').tofile(f)
+                    if p[3]==0:
+                        f.seek(base+4*p[0]+42*p[2]*2)
+                        f.write(bytes([128,63]))
                 if OPS[op]=='embed' and p[2]==0:
                     f.seek(base+4*p[0]+42*g.d*2)
                     f.write(bytes([128,63]))
                 if OPS[op]=='mv4' and p[4]==524288:
                     f.seek(base+4*p[0]+42*g.d//2)
                     f.write(bytes([15]))
-                    f.seek(base+4*(p[1]+42*g.d//64))
+                    f.seek(base+4*p[1]+4*42)
                     f.write(bytes([0,0,128,63]))
-        result=subprocess.run([ENGINE,path,'32','32','32','32','32','8','8','1','4096'],
+        result=subprocess.run([ENGINE,path,'8','1','4096'],
                               cwd=ROOT,text=True,capture_output=True,input='9 0 - 42 42 42\nEXIT\n')
         tokens=[int(i) for line in result.stdout.splitlines() if line.startswith('TOK ') for i in line.split()[1:]]
         assert not result.returncode and tokens==[42]*9,(result.stderr,result.stdout)

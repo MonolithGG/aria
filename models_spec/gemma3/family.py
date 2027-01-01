@@ -11,11 +11,15 @@ SHAPES={
 
 def layer(g,i):
     k=f'layers.{i}.'
-    g.norm(k+'input_layernorm',H,N)
+    n=g.c['num_hidden_layers']
     schedule=g.c.get('layer_types')
     local=schedule[i]=='sliding_attention' if schedule else i%6!=5
     g.attention(k+'self_attn.',local)
-    g.norm(k+'post_attention_layernorm',T,H,1)
-    g.norm(k+'pre_feedforward_layernorm',H,N)
+    g.norm_chain(k+'post_attention_layernorm',k+'pre_feedforward_layernorm',T,H,N)
     g.dense(k+'mlp.',g.c['intermediate_size'],T)
-    g.norm(k+'post_feedforward_layernorm',T,H,1)
+    if i+1<n:
+        g.norm_chain(k+'post_feedforward_layernorm',f'layers.{i+1}.input_layernorm',T,H,N)
+    else:
+        g.norm_chain(k+'post_feedforward_layernorm','norm',T,H,N)
+        g.final_norm_done=True
+layer.fused_input_norm='layers.0.input_layernorm'

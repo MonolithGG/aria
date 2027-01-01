@@ -340,7 +340,7 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
             try:
                 with lock:
                     result = None
-                    for kind, payload in ai.stream_generate(prompt_ids, count, stop=True, **kw):
+                    for kind, payload in ai.stream_generate(prompt_ids, count, stop=True, emit=False, **kw):
                         if kind == 'done':
                             result = payload
                 reasoning, content = split_thinking(result['text']) if ai.family == 'qwen3_5' else (None, result['text'])
@@ -413,7 +413,7 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
             try:
                 with lock:
                     result = None
-                    for kind, payload in ai.stream_generate(prompt_ids, count, stop=True, **kw):
+                    for kind, payload in ai.stream_generate(prompt_ids, count, stop=True, emit=False, **kw):
                         if kind == 'done':
                             result = payload
                 self._send_json(200, {

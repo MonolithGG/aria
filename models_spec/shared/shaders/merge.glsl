@@ -9,7 +9,15 @@ void main(){
  }
  for(uint j=0;j<d/64;j++){
   uint i=lid*(d/64)+j;
+#ifdef MERGE_ARCH
+#if MERGE_ARCH==1
+  float gate=sig(s[Q+(2*group+1)*d+i]);
+#else
+  float gate=1.;
+#endif
+#else
   float gate=p[1]!=0?sig(s[Q+(2*group+1)*d+i]):1.;
+#endif
   s[ATT+group*d+i]=acc[j]/total*gate;
  }
 }

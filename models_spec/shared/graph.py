@@ -9,10 +9,22 @@ H,N,T,Q,K,V,ATT,F,U,Z,B,A,ROUTE,CHOICE,EXPERT,PART,LOGITS,CACHE = (
     0,8192,16384,32768,65536,73728,81920,98304,131072,163840,172032,173056,
     174080,175104,180224,262144,524288,800000)
 BANK = 512 << 20
-OPS = 'embed norm add mv16 mv8 mv4 activate rope attention merge conv delta route mix advance maxima final rerank'.split()
+OPS = ('embed norm add mv16 mv8 mv4 activate rope attention merge conv delta route mix '
+       'advance maxima final rerank up16 up8 up4 split16 split8 split4 embednorm').split()
 
 def bits(x):
     return struct.unpack('<I',struct.pack('<f',x))[0]
+
+def lanes_for(width, rows):
+    """Pick the largest row-group size that divides the width without idle lanes."""
+    chunks = width // 4 if width == 640 else width // 8
+    for lanes in (64, 32, 16, 8):
+        if chunks % lanes == 0 and (rows * lanes) % 64 == 0:
+            return lanes
+    for lanes in (64, 32, 16, 8):
+        if chunks % lanes == 0:
+            return lanes
+    return 8
 
 class Source:
     def __init__(self,folder):
@@ -60,7 +72,42 @@ class Graph:
         self.banks=[]
         self.state=CACHE
         self.sizing = False
+        self.final_norm_done = False
+        self.head_channels = None
+        self._tables={}
+        self._rope_cache={}
         f.write(bytes(2048))
+
+    def _shared(self,key,data_or_bytes,extra=0):
+        """Store a shared FP32 table once per weight bank and return (bank, word offset)."""
+        nbytes=data_or_bytes if isinstance(data_or_bytes,int) else data_or_bytes.nbytes
+        cache=self._tables.setdefault(key,{})
+        if not self.banks: self.banks.append(0)
+        idx=len(self.banks)-1
+        if idx in cache and self.banks[idx]+extra<=BANK:
+            return idx,cache[idx]
+        if self.banks[idx]+nbytes+extra>BANK:
+            self.banks.append(0)
+            idx+=1
+        off=self.banks[idx]//4
+        self.banks[idx]+=nbytes
+        if not self.sizing and not isinstance(data_or_bytes,int):
+            data_or_bytes.tofile(self.f)
+        cache[idx]=off
+        return idx,off
+
+    def _rope_table(self,theta,rot):
+        key=('rope',float(theta),int(rot),self.cap)
+        if key in self._rope_cache: return key,self._rope_cache[key]
+        if self.sizing:
+            data=self.cap*rot*4
+        else:
+            angles=rot//2
+            inv=float(theta)**(-np.arange(0,rot,2,dtype='f8')/rot)
+            ang=np.arange(self.cap,dtype='f8')[:,None]*inv[None,:]
+            data=np.concatenate([np.cos(ang),np.sin(ang)],axis=1).astype('<f4')
+        self._rope_cache[key]=data
+        return key,data
 
     def reserve(self,size):
         if size>BANK or size%4: raise ValueError(f'Bad tensor extent {size}')
@@ -79,70 +126,196 @@ class Graph:
         if not self.sizing: data.tofile(self.f)
         self.op(name,groups,off,*params,bank=bank)
 
-    def matrix(self,x,src,dst,prec=None,expert=None):
-        # Per-row Q8, 64-column Q4 scales. Split large heads by row.
+    def _store_block(self,block,b,channels=None,row_scale=False):
+        """Quantize rows to BF16/Q8/Q4 with FP16 scales and append to the current bank."""
+        count,width=len(block),block.shape[1]
+        stride=width*b//8
+        if b==16: scales=0
+        elif b==4: scales=1 if row_scale else width//64
+        else: scales=1
+        if b==16:
+            nbytes=count*stride
+        else:
+            nbytes=count*stride+count*scales*4
+        bank,off=self.reserve(nbytes)
+        scale_off=off+count*stride//4
+        if self.sizing:
+            return bank,off,scale_off,count,nbytes
+        scale_rows=[]
+        for i in range(0,count,1024):
+            a=block[i:i+1024]
+            if b==16:
+                if a.dtype!=np.uint16: a=(a.view('u4')>>16).astype('<u2')
+                a.tofile(self.f)
+                continue
+            v=fp(a)
+            if channels is not None: v=v/channels
+            v=v.reshape(-1,width if (b==8 or row_scale) else 64)
+            peak=np.maximum(np.abs(v).max(axis=1),1e-15)
+            lim=7 if b==4 else 127
+            q=(np.rint(v*(lim/peak[:,None])).clip(-lim,lim)+lim+1).astype('u1')
+            if b==4:
+                q=q.reshape(-1,8)
+                q=q[:,:4] | (q[:,4:]<<4)
+            q.tofile(self.f)
+            scale_rows.append(peak/lim)
+        if scales:
+            np.concatenate(scale_rows).astype('<f4').tofile(self.f)
+        return bank,off,scale_off,count,nbytes
+
+    def _row_bytes(self,b,width):
+        stride=width*b//8
+        scales={4:width//64,8:1,16:0}[b]
+        return stride+(scales*4 if b else 0)
+
+    def _chunk_rows(self,b,width):
+        limit=max(1,BANK//self._row_bytes(b,width))
+        if b!=16 and limit>4: limit-=2
+        return limit
+
+    def matrix(self,x,src,dst,prec=None,expert=None,channels=None,row_scale=False,force_lanes=None):
+        # Per-row Q8, 64-column Q4 scales (stored as FP16); row_scale uses one Q4 scale per row.
         b=prec or self.precision
         width=x.shape[-1]
         if width%64: raise ValueError('Projection width must be a multiple of 64')
-        stride=width*b//8
-        scales={4:width//64,8:1,16:0}[b]
-        rowbytes=stride+scales*4
         rows=x.shape[-2]
-        limit=BANK//rowbytes
-        if not expert: limit=limit//256*256
-        if expert and x.shape[0]*rows>limit: raise ValueError('Expert group too large')
+        limit=self._chunk_rows(b,width)
+        if not expert and limit>=256: limit=limit//256*256
         records=[]
+        lanes=64 if expert else (force_lanes or lanes_for(width,rows))
         for start in range(0,rows,limit):
             chunk=x if expert else x[start:start+limit]
             block=chunk.reshape(-1,width)
-            count=len(block)
-            bank,off=self.reserve(count*rowbytes)
-            scale_off=off+count*stride//4
-            scale_rows=[]
-            for i in range(0,0 if self.sizing else count,1024):
-                a=block[i:i+1024]
-                if b==16:
-                    if a.dtype!=np.uint16: a=(a.view('u4')>>16).astype('<u2')
-                    a.tofile(self.f)
-                    continue
-                v=fp(a).reshape(-1,64 if b==4 else width)
-                peak=np.maximum(np.abs(v).max(axis=1),1e-15)
-                lim=7 if b==4 else 127
-                q=(np.rint(v*(lim/peak[:,None])).clip(-lim,lim)+lim+1).astype('u1')
-                if b==4:
-                    q=q.reshape(-1,8)
-                    q=q[:,:4] | (q[:,4:]<<4)
-                q.tofile(self.f)
-                scale_rows.append(peak/lim)
-            if scales and not self.sizing: np.concatenate(scale_rows).astype('<f4').tofile(self.f)
+            bank,off,scale_off,count,_=self._store_block(block,b,channels,row_scale)
             records.append((bank,off,count,start))
             if src is not None:
                 if expert:
                     first,k,inp,out=expert
-                    self.op('mv'+str(b),rows*k,off,scale_off,width,src,dst,rows,first,len(x),inp,out,bank=bank)
+                    self.op('mv'+str(b),rows*k,off,scale_off,width,src,dst,rows,first,len(x),inp,out,
+                            0,0,0,0,1,64,bank=bank)
                 else:
-                    self.op('mv'+str(b),count,off,scale_off,width,src,dst+start,bank=bank)
+                    gx=(count*lanes+63)//64
+                    self.op('mv'+str(b),gx,off,scale_off,width,src,dst+start,0,count,
+                            0,0,0,0,0,0,1 if row_scale else 0,1,lanes,bank=bank)
         return records
+
+    def matrix_up(self,gate,up,src,dst,act):
+        """Interleave gate/up row pairs and emit one fused gated-activation projection."""
+        b=self.precision
+        width=gate.shape[-1]
+        rows=gate.shape[0]
+        if width%64: raise ValueError('Projection width must be a multiple of 64')
+        pairbytes=2*self._row_bytes(b,width)
+        limit=max(1,BANK//pairbytes)
+        if b!=16 and limit>4: limit-=2
+        lanes=lanes_for(width,2*rows)
+        if self.sizing:
+            combined=np.broadcast_to(np.uint16(0),(2*rows,width))
+        else:
+            combined=np.stack([gate,up],axis=1).reshape(2*rows,width)
+        for pstart in range(0,rows,limit):
+            pcnt=min(limit,rows-pstart)
+            block=combined[2*pstart:2*(pstart+pcnt)]
+            bank,off,scale_off,_,_=self._store_block(block,b)
+            gx=(pcnt*lanes+63)//64
+            self.op('up'+str(b),gx,off,scale_off,width,src,dst+pstart,pcnt,act,
+                    0,0,0,0,0,0,0,1,lanes,bank=bank)
+
+    def matrix_split(self,arrays,dsts,src,prec=None):
+        """Concatenate row blocks into one projection writing up to four destinations."""
+        b=prec or self.precision
+        width=arrays[0].shape[1]
+        if width%64: raise ValueError('Projection width must be a multiple of 64')
+        if any(a.shape[1]!=width for a in arrays): raise ValueError('Split width mismatch')
+        lens=[int(a.shape[0]) for a in arrays]
+        rows=sum(lens)
+        limit=self._chunk_rows(b,width)
+        lanes=lanes_for(width,rows)
+        lens4=(lens+[0,0,0,0])[:4]
+        dsts4=(list(dsts)+[0,0,0,0])[:4]
+        if self.sizing:
+            combined=np.broadcast_to(np.uint16(0),(rows,width))
+        else:
+            combined=np.concatenate([np.asarray(a) for a in arrays],axis=0)
+        for start in range(0,rows,limit):
+            count=min(limit,rows-start)
+            block=combined[start:start+count]
+            bank,off,scale_off,_,_=self._store_block(block,b)
+            gx=(count*lanes+63)//64
+            self.op('split'+str(b),gx,off,scale_off,width,src,start,
+                    *lens4,*dsts4,count,1,lanes,bank=bank)
 
     def linear(self,key,rows,cols,src,dst,prec=None):
         self.matrix(self.source.read(key+'.weight',rows,cols),src,dst,prec)
 
+    def write_embed_bf16(self,emb,tails=()):
+        """Write BF16 rows; small tail tensors are stored once per bank beside them."""
+        v,d=emb.shape; rowbytes=d*2
+        tail_bytes=sum(a.nbytes for _,a in tails)
+        maxrows=max(1,(BANK-tail_bytes)//rowbytes)
+        if maxrows>=256: maxrows=maxrows//256*256
+        records=[]
+        for start in range(0,v,maxrows):
+            count=min(maxrows,v-start)
+            if not self.banks: self.banks.append(0)
+            idx=len(self.banks)-1
+            missing=[(k,a) for k,a in tails if idx not in self._tables.setdefault(k,{})]
+            need_tail=sum(a.nbytes for _,a in missing)
+            need=count*rowbytes+need_tail
+            if self.banks[idx]+need>BANK:
+                self.banks.append(0); idx+=1
+                missing=[(k,a) for k,a in tails if idx not in self._tables.setdefault(k,{})]
+                need_tail=sum(a.nbytes for _,a in missing)
+                need=count*rowbytes+need_tail
+            off=self.banks[idx]//4
+            self.banks[idx]+=need
+            pos=off+count*rowbytes//4
+            for k,a in missing:
+                self._tables[k][idx]=pos; pos+=a.nbytes//4
+            if not self.sizing:
+                a=emb[start:start+count]
+                if a.dtype!=np.uint16: a=(a.view('u4')>>16).astype('<u2')
+                a.tofile(self.f)
+                for k,t in missing: t.tofile(self.f)
+            offs={k:self._tables[k][idx] for k,_ in tails}
+            records.append((idx,off,count,start,offs))
+        return records
+
+    def _norm_weight(self,key):
+        w=fp(self.source.read(key+'.weight',self.d))+1
+        if key=='norm' and self.head_channels is not None:
+            w=(w*self.head_channels).astype('f4')
+        return w
+
     def norm(self,key,src,dst,add=0):
-        self.weights('norm',1,[fp(self.source.read(key+'.weight',self.d))+1],self.d,src,dst,add)
+        self.weights('norm',1,[self._norm_weight(key)],self.d,src,dst,add)
+
+    def norm_add(self,key,src,residual,out):
+        """Fused pre-norm residual add: H += T; N = rmsnorm(H)*w."""
+        self.weights('norm',1,[self._norm_weight(key)],
+                     self.d,src,residual,0,1,out)
+
+    def norm_chain(self,key_post,key_next,src,residual,out):
+        """Post-norm on src, residual add into H, then next pre-norm into out (one dispatch)."""
+        wp=self._norm_weight(key_post)
+        wn=self._norm_weight(key_next)
+        self.weights('norm',1,[wp,wn],self.d,src,residual,0,2,self.d,out)
 
     def dense(self,key,width,output):
-        self.linear(key+'gate_proj',width,self.d,N,F)
-        self.linear(key+'up_proj',width,self.d,N,U)
-        self.op('activate',width//64,F,U, self.arch)
+        gate=self.source.read(key+'gate_proj.weight',width,self.d)
+        up=self.source.read(key+'up_proj.weight',width,self.d)
+        self.matrix_up(gate,up,N,F,self.arch)
         self.linear(key+'down_proj',self.d,width,F,output)
 
     def attention(self,key,local=False):
         c,d=self.c,self.d
         nh,nk,hd=c['num_attention_heads'],c['num_key_value_heads'],c['head_dim']
         q,k=nh*hd,nk*hd
-        self.linear(key+'q_proj',q*(1+self.arch),d,N,Q)
-        self.linear(key+'k_proj',k,d,N,K)
-        self.linear(key+'v_proj',k,d,N,V)
+        qrows=q*(1+self.arch)
+        qw=self.source.read(key+'q_proj.weight',qrows,d)
+        kw=self.source.read(key+'k_proj.weight',k,d)
+        vw=self.source.read(key+'v_proj.weight',k,d)
+        self.matrix_split([qw,kw,vw],[Q,K,V],N)
         win=min(self.cap,c.get('sliding_window',512)) if local else self.cap
         rp=c.get('rope_parameters') or {}
         rp=rp.get('sliding_attention' if local else 'full_attention',rp)
@@ -151,38 +324,80 @@ class Graph:
         rot=64 if self.arch else hd
         inv=(float(theta)**(-np.arange(0,rot,2,dtype='f8')/rot)/scale).astype('f4')
         norms=[fp(self.source.read(key+x+'_norm.weight',hd))+1 for x in 'qk']
-        self.weights('rope',nh+nk,norms+[inv],nh,nk,hd,rot,self.arch,self.state,win)
-        groups=8
-        self.op('attention',nh*groups,nh,nk,hd,self.arch,self.state,win,groups,bits(c.get('query_pre_attn_scalar',hd)**-.5))
+        ring=win+8
+        tkey,tdata=self._rope_table(theta,rot)
+        extra=(2*hd+rot//2)*4
+        bank,table_off=self._shared(tkey,tdata,extra)
+        self.weights('rope',nh+nk,norms+[inv],nh,nk,hd,rot,self.arch,self.state,ring,table_off,1)
+        groups=4 if self.arch else 8
+        self.op('attention',nh*groups,nh,nk,hd,self.arch,self.state,win,groups,bits(c.get('query_pre_attn_scalar',hd)**-.5),ring)
         self.op('merge',nh,hd,self.arch,groups)
-        self.state+=2*k*win
+        self.state+=2*k*ring
         self.linear(key+'o_proj',d,q,ATT,T)
 
     def compile(self,layer):
         d,v=self.d,self.v
         emb=self.source.read('embed_tokens.weight',v,d)
-        embed=self.matrix(emb,None,None,16)
-        for bank,off,count,start in embed:
-            self.op('embed',d//64,off,d,start,count,bits(1 if self.arch else d**.5),bank=bank)
+        tied=self.c.get('tie_word_embeddings',True)
+        if tied:
+            head_src=emb
+        else:
+            name=next(k for k in ('lm_head.weight','language_model.lm_head.weight','model.lm_head.weight') if k in self.source.index)
+            head_src=self.source.read(name,v,d,absolute=True)
+        self.head_channels=None; inv=None
+        if self.precision!=16:
+            if self.sizing:
+                chans=np.ones(d,dtype='f4')
+            else:
+                sample=head_src[::16]
+                chans=np.sqrt(np.mean(fp(sample).astype('f4')**2,axis=0)).clip(min=1e-4).astype('f4')
+            self.head_channels=chans
+            inv=np.ascontiguousarray(1.0/chans,dtype='<f4')
+        first_key=getattr(layer,'fused_input_norm',None)
+        tails=[]
+        if inv is not None and tied:
+            tails.append(('headscale',inv))
+        if first_key:
+            nw=np.ascontiguousarray(self._norm_weight(first_key),dtype='<f4')
+            tails.append(('embednorm',nw))
+        embed=self.write_embed_bf16(emb,tails)
+        if not tied:
+            htails=[('headscale',inv)] if inv is not None else []
+            head_records=self.write_embed_bf16(head_src,htails)
+        else:
+            head_records=embed
+        if first_key:
+            for bank,off,count,start,offs in embed:
+                self.op('embednorm',1,off,offs['embednorm'],d,start,count,
+                        bits(1 if self.arch else d**.5),bank=bank)
+        else:
+            for bank,off,count,start,offs in embed:
+                self.op('embed',d//64,off,d,start,count,bits(1 if self.arch else d**.5),bank=bank)
+        self.final_norm_done=False
         for i in range(self.c['num_hidden_layers']):
             layer(self,i)
         self.prefill=len(self.ops)
-        self.norm('norm',H,N)
-        tied=self.c.get('tie_word_embeddings',True)
-        if not tied:
-            name=next(k for k in ('lm_head.weight','language_model.lm_head.weight','model.lm_head.weight') if k in self.source.index)
-            emb=self.source.read(name,v,d,absolute=True)
-            embed=self.matrix(emb,None,None,16)
+        if not self.final_norm_done:
+            self.norm('norm',H,N)
         if self.precision==16:
-            for bank,off,count,start in embed:
-                self.op('mv16',count,off,0,d,N,LOGITS+start,bank=bank)
+            lanes=lanes_for(d,v)
+            for bank,off,count,start,offs in head_records:
+                gx=(count*lanes+63)//64
+                self.op('mv16',gx,off,0,d,N,LOGITS+start,0,count,0,0,0,0,0,0,0,1,lanes,bank=bank)
         else:
-            self.matrix(emb,N,LOGITS,8 if self.mode=='q8' else 4)
-        self.op('maxima',(v+255)//256,v)
-        if self.precision!=16:
-            for bank,off,count,start in embed:
-                self.op('rerank',(v+255)//256,off,d,start,count,bank=bank)
-        self.op('final',1,(v+255)//256)
+            bits_q=8 if self.mode=='q8' else 4
+            head_lanes=32 if self.arch==1 else (16 if (d==640 and self.mode in ('mixed','q8')) else None)
+            self.matrix(head_src,N,LOGITS,bits_q,channels=self.head_channels,
+                        row_scale=(bits_q==4),force_lanes=head_lanes)
+        candidates=v//64
+        if candidates*64!=v: raise ValueError('Vocabulary must be a multiple of 64')
+        if self.precision==16:
+            self.op('maxima',candidates,v,1)
+        else:
+            for idx,(bank,off,count,start,offs) in enumerate(head_records):
+                self.op('rerank',candidates,off,d,start,count,1,offs['headscale'],
+                        1 if idx==0 else 0,bank=bank)
+        self.op('final',1,candidates,1)
         self.op('advance',1)
         if self.state>0x1fffffff: raise ValueError('KV cache exceeds 2 GiB. Reduce --context.')
         if self.sizing:

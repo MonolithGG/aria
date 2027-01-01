@@ -51,7 +51,7 @@ def run(kind,n):
         dest=Path(tmp)/'scores.bin'
         with path.open('wb') as f:
             Graph(f,w,c,32,'bf16',arch).compile(layer)
-        subprocess.run([ENGINE,path,'32','32','32','32','32','4','1','0','32'],
+        subprocess.run([ENGINE,path,'1','0','32'],
                        input='1 0 '+str(dest.relative_to(ROOT))+' '+' '.join(map(str,ids))+'\nEXIT\n',
                        text=True,check=True,cwd=ROOT,stdout=subprocess.DEVNULL)
         actual=np.fromfile(dest,'f4')
@@ -106,5 +106,5 @@ def run(kind,n):
     assert err<.001
 
 if __name__=='__main__':
-    for name,n in [('gqa',128),('gqa',256),('delta',32),('delta',48),('delta',64),('moe',8)]:
+    for name,n in [('gqa',128),('gqa',256),('delta',16),('delta',32),('delta',48),('delta',64),('moe',8)]:
         run(name,n)

@@ -18,14 +18,34 @@ def linear_attention(g,k):
     heads=g.c['linear_num_value_heads']
     width=heads*128
     channels=4096+width
-    for suffix,out,dst in [('qkv',channels,Q),('z',width,Z),('a',heads,A),('b',heads,B)]:
-        g.linear(k+'in_proj_'+suffix,out,g.d,N,dst)
+    d=g.d
     read=g.source.read
-    g.weights('conv',channels//64,[fp(read(k+'conv1d.weight',channels,1,4))],g.state)
-    g.state+=3*channels
-    g.weights('delta',heads,[fp(read(k+'A_log',heads)),fp(read(k+'dt_bias',heads)),
-                             fp(read(k+'norm.weight',128))],heads,g.state)
-    g.state+=heads*128*128
+    qkv=read(k+'in_proj_qkv.weight',channels,d)
+    z=read(k+'in_proj_z.weight',width,d)
+    b=read(k+'in_proj_b.weight',heads,d)
+    a=read(k+'in_proj_a.weight',heads,d)
+    conv_w=fp(read(k+'conv1d.weight',channels,1,4))
+    a_log=fp(read(k+'A_log',heads))
+    dt_bias=fp(read(k+'dt_bias',heads))
+    g_norm=fp(read(k+'norm.weight',128))
+    if heads==16:
+        # Contiguous [qkv, z, b, a] layout in Q, as in the dedicated v1 engine.
+        if g.sizing:
+            combined=np.broadcast_to(np.uint16(0),(channels+width+2*heads,d))
+        else:
+            combined=np.concatenate([np.asarray(qkv),np.asarray(z),np.asarray(b),np.asarray(a)],axis=0)
+        g.matrix(combined,N,Q,None)
+        # Fused conv1d + SiLU + L2Norm + Gated Delta + gated RMSNorm (validated shape).
+        conv_state=g.state
+        s_state=g.state+3*channels
+        g.weights('delta',heads,[a_log,dt_bias,g_norm,conv_w],heads,s_state,conv_state,channels,1,1)
+        g.state+=3*channels+heads*128*128
+    else:
+        g.matrix_split([qkv,z,a,b],[Q,Z,A,B],N)
+        g.weights('conv',channels//64,[conv_w],g.state)
+        g.state+=3*channels
+        g.weights('delta',heads,[a_log,dt_bias,g_norm],heads,g.state)
+        g.state+=heads*128*128
     g.linear(k+'out_proj',g.d,width,ATT,T)
 
 def experts(g,k):
@@ -62,11 +82,15 @@ def experts(g,k):
 
 def layer(g,i):
     k=f'layers.{i}.'
-    g.norm(k+'input_layernorm',H,N)
+    n=g.c['num_hidden_layers']
     if i%4==3: g.attention(k+'self_attn.')
     else: linear_attention(g,k+'linear_attn.')
-    g.op('add',g.d//64)
-    g.norm(k+'post_attention_layernorm',H,N)
+    g.norm_add(k+'post_attention_layernorm',T,H,N)
     if g.c.get('num_experts'): experts(g,k+'mlp.')
     else: g.dense(k+'mlp.',g.c['intermediate_size'],T)
-    g.op('add',g.d//64)
+    if i+1<n:
+        g.norm_add(f'layers.{i+1}.input_layernorm',T,H,N)
+    else:
+        g.norm_add('norm',T,H,N)
+        g.final_norm_done=True
+layer.fused_input_norm='layers.0.input_layernorm'

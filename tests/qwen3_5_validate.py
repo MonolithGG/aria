@@ -106,10 +106,15 @@ def cpu_forward(ids: list[int]) -> torch.Tensor:
 
 def main():
     prompt = 'The capital of France is'
-    with Aria(MODEL_DIR, mode='bf16') as ai:
-        ids = ai.tokenizer.encode(prompt).ids
-        r = ai.generate(ids, 8, stop=False, dump=str(OUT / 'qwen_gpu.bin'))
-        gpu_logits = np.fromfile(OUT / 'qwen_gpu.bin', 'f4').astype('f8')
+    import tempfile
+    from pack import pack
+    with tempfile.TemporaryDirectory(dir=ROOT / 'build') as tmp:
+        path = Path(tmp) / 'qwen-bf16.aria'
+        pack(MODEL_DIR, 'bf16', 512, path)
+        with Aria(path) as ai:
+            ids = ai.tokenizer.encode(prompt).ids
+            r = ai.generate(ids, 8, stop=False, dump=str(OUT / 'qwen_gpu.bin'))
+            gpu_logits = np.fromfile(OUT / 'qwen_gpu.bin', 'f4').astype('f8')
     ref_logits = cpu_forward(ids).astype('f8')
     err = np.abs(ref_logits - gpu_logits)
     cos = float((ref_logits * gpu_logits).sum() / np.sqrt((ref_logits ** 2).sum() * (gpu_logits ** 2).sum()))

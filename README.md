@@ -18,11 +18,11 @@
 
 ## Overview
 
-**Aria** is a standalone multi-model text-generation runtime built on top of the **[Duna](https://github.com/MonolithGG/duna)** compute library. A single C++20 binary ([`engine/main.cpp`](engine/main.cpp)) dispatches per-architecture engines using only Duna's public API to allocate VRAM buffers, load custom SPIR-V compute shaders ([model families](models_spec/)), and chain the full forward pass + sampling on Vulkan. The Python driver ([`aria.py`](aria.py)) reads the architecture, precision, context limit and tokenizer from a local .aria file. The standalone packer handles conversion.
+**Aria** is a standalone multi-model text-generation runtime built on top of the **[Duna](https://github.com/MonolithGG/duna)** compute library. A single C++20 banked v2 executor ([`engine/main.cpp`](engine/main.cpp), [`engine/banked.hpp`](engine/banked.hpp)) uses only Duna's public API to allocate VRAM buffers, load shared SPIR-V compute shaders ([`models_spec/shared/shaders`](models_spec/shared/shaders)), and chain the full forward pass + sampling on Vulkan. The Python driver ([`aria.py`](aria.py)) reads the architecture, precision, context limit and tokenizer from a local .aria file. The standalone packer handles conversion.
 
 ### Family support
 
-| Family | Specialized, tested with local weights | Banked profiles, experimental |
+| Family | Tested with local weights | Experimental banked profiles |
 | --- | --- | --- |
 | [Gemma 3](models_spec/gemma3/) | 270M | 1B, 4B, 12B, 27B |
 | [Qwen3.5](models_spec/qwen3_5/) | 2B | 0.8B, 4B, 9B, 27B |
@@ -37,17 +37,17 @@ python aria.py info qwen4.aria
 python aria.py run qwen4.aria "The capital of France is" --greedy
 ~~~
 
-**Memory planning.** The profiles command builds the same dispatch layout using shape-only views. Its VRAM estimates cover the v2 weight banks, scratch buffers and cache. Leave room for driver allocations and other processes. Specialized v1 files use a different layout. At 4,096 positions Q4, the 4B estimates are 3.67 GiB for Gemma and 3.69 GiB for Qwen. Qwen 9B needs at least 8.25 GiB. All experts must fit in VRAM even though each token activates only a subset. There is no CPU offload. The loader checks physical GPU capacity before uploading the banks.
+**Memory planning.** The profiles command builds the same dispatch layout using shape-only views. Its VRAM estimates cover the v2 weight banks, scratch buffers and cache. Leave room for driver allocations and other processes. At 4,096 positions Q4, the 4B estimates are 3.67 GiB for Gemma and 3.69 GiB for Qwen. Qwen 9B needs at least 8.25 GiB. All experts must fit in VRAM even though each token activates only a subset. There is no CPU offload. The loader checks physical GPU capacity before uploading the banks.
 
-**Execution.** Existing optimized packs keep their original kernels. The [v2 packer](models_spec/shared/graph.py) resolves tensor shapes and encodes a reusable sequence of Duna dispatches. It splits large projections across 512 MiB banks. The [C++ executor](engine/banked.hpp) keeps the weights and state on one wave64 Vulkan device. Prefill chains groups of eight sequential positions. Decoding batches control readback. The quantized head rechecks one winner per 256 rows with BF16 weights by default. Q4 uses 64-column scales, Q8 uses per-row scales and mixed combines a Q8 body with a Q4 output head.
+**Execution.** The [v2 packer](models_spec/shared/graph.py) resolves tensor shapes and encodes a reusable sequence of Duna dispatches. It splits large projections across 512 MiB banks and fuses QKV, gate+up+activation, in_proj, conv+DeltaNet, embedding+RMSNorm and residual+norm chains. The [C++ executor](engine/banked.hpp) keeps the weights and state on one wave64 Vulkan device. Prefill chains groups of eight sequential positions. Decoding batches control readback. The quantized head rechecks one winner per 64 rows with BF16 weights by default. Q4 uses 64-column scales in the body and per-row scales (with channel scaling) in the output head; Q8 uses per-row scales; mixed combines a Q8 body with a Q4 output head. Legacy v1 packs and dedicated engines were removed; repack from local weights with `python aria.py pack`.
 
-**Context.** Pack v2 with -c to size the resident cache. Defaults are 8,192 tokens or 4,096 for 27B. The runtime can impose a smaller input limit on an existing v2 file, but only repacking changes the reserved storage. The current state buffer must fit in 2 GiB and within the driver storage-buffer limit. The CLI limits Gemma to 32,768 positions and Qwen to 16,384. The original Qwen 2B engine retains its multi-turn checkpoint cache. V2 starts each request with a fresh cache.
+**Context.** Pack with -c to size the resident cache. Defaults are 8,192 tokens or 4,096 for 27B. The runtime can impose a smaller input limit on an existing pack, but only repacking changes the reserved storage. The current state buffer must fit in 2 GiB and within the driver storage-buffer limit. The CLI limits Gemma to 32,768 positions and Qwen to 16,384. The banked executor keeps a prefix KV/recurrent-state checkpoint for multi-turn prompt extension.
 
 [Validation scope and measured results](reports/families/README.md)
 
 ---
 
-## Earlier specialized engine measurements on RX 580 2048SP
+## Reference measurements on RX 580 2048SP (historical v1 runs)
 
 Measured on **AMD Radeon RX 580 2048SP 8 GiB** (32 CUs, Vulkan driver `26.12.1`, `187.3 GB/s` effective VRAM bandwidth). Greedy 129-token benchmarks (median decode speed across the 128 tokens following the first, including batch readback and C++ IPC).
 
@@ -103,16 +103,9 @@ python aria.py qwen.aria "Write a haiku" --tokens 64
 
 The packer also runs as **python pack.py**. Choose bf16, q8, mixed (default), or q4. Omitting -o writes to models/. Existing outputs require --force. Each portable file includes the tokenizer, so the original folder can stay on the conversion machine. The runtime never downloads weights or creates packs.
 
-### Migrate an old cache
+### Pack format
 
-Legacy packs still work with the matching local tokenizer under models/gemma-3-270m or models/qwen3.5-2b. To make one portable without quantizing again, supply the original tokenizer. Keep enough free space for a second copy.
-
-~~~powershell
-python aria.py pack cache/old.aria --tokenizer original/tokenizer.json -o portable.aria
-python aria.py info portable.aria
-~~~
-
-In v1 the first 512 little-endian uint32 words describe the weights. Words 12–14 store format version, maximum context and tokenizer byte count. V2 adds a directory of weight banks and dispatch records. The final bytes contain tokenizer.json. Only the weight banks are uploaded to VRAM. Use trusted packs from the same model family and tokenizer revision.
+Aria uses only the portable banked v2 format. The first 512 little-endian uint32 words describe the pack; words 12-14 store format version (`2`), maximum context and tokenizer byte count. Then come the weight banks, a directory of dispatch records and the trailing tokenizer.json. Only the weight banks are uploaded to VRAM. Legacy v1 files are rejected with an explicit error; repack them from their original local weights folder. Use trusted packs from the same model family and tokenizer revision.
 
 ### Sampling & decoding flags
 
@@ -158,16 +151,15 @@ curl http://127.0.0.1:8000/v1/chat/completions `
 
 ---
 
-## Specialized v1 engine optimizations
+## Banked v2 kernel optimizations
 
-- **Multi-bank VRAM weights**: large models (Qwen3.5-2B) are packed into 3 aligned banks (`embedBuf`, `layerBuf[0]`, `layerBuf[1]`), keeping every buffer under `1.5 GiB` so full BF16 (`3.51 GiB`) runs cleanly within Vulkan `maxStorageBufferRange` on 8 GiB cards.
-- **Fused Gated DeltaNet (`deltanet.glsl`)**: fuses causal depthwise `conv1d + SiLU`, `L2Norm`, 4×-unrolled Gated Delta recurrence (`1 MiB` FP32 state per linear layer), and `Qwen3_5RMSNormGated` into a single dispatch per layer — eliminating 18 dispatches and 18 full GPU barriers per token.
-- **2D wave64-per-row `lm_head` & 8-wide Q4 loads**: Qwen3.5-2B `mv.glsl` unpacks 8 Q4 weights per `uint32` load (halving weight & scale fetches) and dispatches `lm_head` in 2D (`3880 × 64`) for 100% coalesced 256-byte wave64 transactions across all `248,320` vocab rows.
-- **Chunked causal prefill & batched decode**: 8-token parallel weight-shared prefill across all layers and GPU-chained `decBatch` (`8–16` tokens per submission) with zero CPU sync between tokens.
-- **BF16 rerank by default**: every quantized mode (`q8`/`mixed`/`q4`) first scores the vocabulary with the quantized `lm_head`, then re-scores each group's approximate winner with the exact BF16 embedding (`4,096` candidates on Gemma 3, `3,880` on Qwen3.5) before sampling. `--no-rerank` disables it; `bf16` needs no rerank because its head is already BF16.
-- **Passable context & output length**: `--context` sizes the packed RoPE table and the GPU KV/state allocation (default: the model maximum above), and `--max-output-tokens` sets the default generation length for the CLI and `--serve` (per-request `max_tokens` still wins).
-
----
+- **Fused projections**: Q/K/V and Qwen in_proj in one multi-destination `split`; interleaved gate+up with SiLU/GELU epilogue in `up`; BF16 embedding + first RMSNorm in `embednorm`; residual add + RMSNorm in `norm`/`norm_chain`.
+- **Fused Gated DeltaNet (`delta.glsl`)**: causal depthwise conv1d + SiLU + L2Norm + 4x-unrolled Gated Delta recurrence + gated RMSNorm in one dispatch, keeping q/k/v in registers and reading the contiguous `[qkv,z,b,a]` in_proj layout.
+- **Wave64 matrix-vector kernels**: compile-time WIDTH/LANES/ELEMS variants (8 elements/lane for 1024/2048, 4 for 640, partial-unroll for 6144), FP32 scales, Q4 per-row head scales, full unroll for small widths.
+- **Precomputed RoPE tables** shared per weight bank; specialized attention/merge kernels by head dimension and architecture.
+- **8-token batched prefill and batched decode** chained on one Vulkan queue with a ring-safe KV layout (`win+8`).
+- **GPU-resident sampling and BF16 rerank**: O(1) repetition penalty and min-p Gumbel-Max in `final.spv`; one candidate per 64 rows re-scored with BF16 embeddings and inverse channel scales before sampling.
+- **Multi-turn prefix cache**: recurrent/conv state checkpoints copied between requests when the new prompt extends the previous tokens.
 
 ## Repository layout
 
@@ -176,11 +168,11 @@ curl http://127.0.0.1:8000/v1/chat/completions `
 ├── server.py                # OpenAI-compatible HTTP API server (/v1/chat/completions)
 ├── pack.py                  # Offline packer for local weights
 ├── models_spec/
-│   ├── gemma3/              # Gemma profiles, packer, C++ fast path and shaders
-│   ├── qwen3_5/             # Dense and MoE profiles, packer, C++ fast path and shaders
-│   ├── shared/              # Bank layout, common kernels and dispatch compiler
+│   ├── gemma3/              # Gemma metadata and graph layer definition
+│   ├── qwen3_5/             # Dense and MoE metadata and graph layer definitions
+│   ├── shared/              # Bank layout, common shaders and dispatch compiler
 │   └── profiles.py          # Family selection and memory estimates
-├── engine/                  # Protocol, v1 dispatch and v2 banked executor
+├── engine/                  # Protocol and banked v2 executor
 ├── tools/                   # Shader compiler (shaders.py) and benchmark/tuning utilities
 ├── tests/                   # CPU FP32 reference validators (reference.py, evaluate.py, qwen3_5_validate.py)
 ├── reports/                 # Benchmark and validation logs

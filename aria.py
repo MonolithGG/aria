@@ -13,7 +13,7 @@ from bundle import available, inspect, select
 
 class Aria:
     def __init__(self, model=None, mode=None, params=None, exe=ENGINE, rerank=True,
-                 context=None, max_output_tokens=None, pack_file=None):
+                 context=None, max_output_tokens=None, pack_file=None, batch=None):
         item, folder = select(model, mode, context, pack_file)
         self.model = item.path
         self.family = item.family
@@ -26,13 +26,17 @@ class Aria:
         if self.max_output_tokens is not None and self.max_output_tokens < 1:
             raise ValueError('Max output tokens must be at least 1.')
         self.tokenizer = item.tokenizer(folder)
-        self.params = params or self.spec.default_params(mode)
+        self.params = list(params) if params else list(self.spec.default_params(mode))
+        if batch is not None:
+            if not 1 <= int(batch) <= 32:
+                raise ValueError('Batch must be in 1..32.')
+            self.params[6] = int(batch)
         self.mode = mode
         self.pack_file = binary = str(item.path)
         self.rerank = bool(rerank) and mode in ('q8', 'mixed', 'q4')
         use_rerank = self.rerank
         self.p = subprocess.Popen(
-            [ROOT / exe, binary, *map(str, self.params), str(int(use_rerank)), str(self.context)],
+            [ROOT / exe, binary, str(self.params[6]), str(int(use_rerank)), str(self.context)],
             cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True, encoding='utf8', bufsize=1,
         )
@@ -56,7 +60,7 @@ class Aria:
         return ids
 
     def stream_generate(self, prompt, count=None, stop=True, dump='-', rep_penalty=1.0,
-                        rep_window=64, temperature=0.0, min_p=0.05, seed=None, stop_strings=None):
+                        rep_window=64, temperature=0.0, min_p=0.05, seed=None, stop_strings=None, emit=True):
         if count is None:
             count = self.max_output_tokens or 64
         ids = self.encode(prompt)
@@ -84,7 +88,7 @@ class Aria:
             fields = self.line().split()
             if fields[0] == 'TOK':
                 tokens.extend(map(int, fields[1:]))
-                if stopped_by_str:
+                if stopped_by_str or not emit:
                     continue
                 clean_toks = [t for t in tokens if not (stop and t in eos_ids)]
                 text = self.tokenizer.decode(clean_toks, skip_special_tokens=False)
@@ -139,11 +143,13 @@ class Aria:
                 raise RuntimeError('Invalid engine response')
 
     def generate(self, prompt, count=None, stop=True, dump='-', stream=False,
-                 rep_penalty=1.0, rep_window=64, temperature=0.0, min_p=0.05, seed=None, stop_strings=None):
+                 rep_penalty=1.0, rep_window=64, temperature=0.0, min_p=0.05, seed=None, stop_strings=None,
+                 emit=True):
         result = None
         for kind, payload in self.stream_generate(
             prompt, count, stop=stop, dump=dump, rep_penalty=rep_penalty,
             rep_window=rep_window, temperature=temperature, min_p=min_p, seed=seed, stop_strings=stop_strings,
+            emit=emit or stream,
         ):
             if kind == 'delta' and stream:
                 print(payload, end='', flush=True)
@@ -218,6 +224,7 @@ def main():
     parser.add_argument('--no-rerank', action='store_true', help='Disable BF16 rerank (default: on for q8/mixed/q4)')
     parser.add_argument('--bench', type=int, default=0, metavar='REPEATS')
     parser.add_argument('--params', type=int, nargs=7)
+    parser.add_argument('--batch', type=int, default=None, help='Decode tokens per GPU submission (1..32)')
     parser.add_argument('--temp', type=float, default=None, help='Sampling temperature (default: 0.7; 0 = greedy)')
     parser.add_argument('--rep-penalty', type=float, default=None, help='Repetition penalty (default: 1.15; 1.0 = off)')
     parser.add_argument('--rep-window', type=int, default=64, help='Recent token window for penalty (max 64)')
@@ -232,7 +239,7 @@ def main():
     a = parser.parse_args(args)
     out_tokens = a.max_output_tokens or a.tokens
     with Aria(a.model, a.mode, a.params, rerank=not a.no_rerank, context=a.context,
-              max_output_tokens=a.max_output_tokens, pack_file=a.pack_file) as ai:
+              max_output_tokens=a.max_output_tokens, pack_file=a.pack_file, batch=a.batch) as ai:
         print(f'Aria ({ai.family}) | {ai.device} | {ai.mode} | ctx={ai.context} | rerank={"on" if ai.rerank else "off"} | {ai.load_time:.2f} s to load', file=sys.stderr)
         if a.serve:
             from server import serve

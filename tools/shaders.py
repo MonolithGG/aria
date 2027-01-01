@@ -48,10 +48,41 @@ def build_family(family: str, targets):
         list(pool.map(compile_one, targets))
     print(f'SPIR-V [{family}]', len(targets))
 
-from runpy import run_path
-for family in ('gemma3','qwen3_5'):
-    build_family(family, run_path(str(Path('models_spec')/family/'targets.py'))['targets'])
-
-shared = ['embed','norm','add','activate','rope','attention','merge','conv','delta','route','mix','advance','maxima','final','rerank']
-build_family('shared', [(name,name,{}) for name in shared] +
-             [('mv'+str(b),'mv',dict(BITS=b)) for b in (4,8,16)])
+shared = ['embed','embednorm','norm','add','activate','rope','attention','merge','conv','delta','route','mix','advance','maxima','final','rerank']
+batched = ['embedb','normb','addb','activateb','ropeb','attentionb','mergeb','convb','deltab','advanceb']
+targets = [(name,name,{}) for name in shared] + \
+          [(name,name,dict(BATCH=1)) for name in batched] + \
+          [('copystate','copystate',dict(RAW=1)), ('embednormb','embednorm',dict(BATCH=1))]
+for width in (640,1024,2048):
+    targets.append(('norm_w' + str(width), 'norm', dict(WIDTH=width, FIXED=1, FIXED_WIDTH=1)))
+    targets.append(('normb_w' + str(width), 'normb', dict(BATCH=1, WIDTH=width, FIXED=1, FIXED_WIDTH=1)))
+for width in (640,1024,2048,6144):
+    targets.append(('embednorm_w' + str(width), 'embednorm', dict(WIDTH=width, FIXED_WIDTH=1)))
+    targets.append(('embednormb_w' + str(width), 'embednorm', dict(BATCH=1, WIDTH=width, FIXED_WIDTH=1)))
+for name, rdefs in [('rope_d256_r256_a0', dict(HEAD_DIM=256, ROT_DIM=256, ARCH=0)),
+                    ('rope_d128_r128_a0', dict(HEAD_DIM=128, ROT_DIM=128, ARCH=0)),
+                    ('rope_d256_r64_a1', dict(HEAD_DIM=256, ROT_DIM=64, ARCH=1))]:
+    targets.append((name, 'rope', rdefs))
+    targets.append((name.replace('rope_', 'ropeb_'), 'ropeb', dict(rdefs, BATCH=1)))
+for hd in (128, 256):
+    targets.append(('attention_d' + str(hd), 'attention', dict(HEAD_DIM=hd)))
+    targets.append(('attentionb_d' + str(hd), 'attentionb', dict(BATCH=1, HEAD_DIM=hd)))
+for arch in (0, 1):
+    targets.append(('merge_a' + str(arch), 'merge', dict(MERGE_ARCH=arch)))
+    targets.append(('mergeb_a' + str(arch), 'mergeb', dict(BATCH=1, MERGE_ARCH=arch)))
+for base, shader, batched_shader in [('mv','mv',False),('mvb','mvb',True),
+                                     ('up','up',False),('upb','up',True),
+                                     ('split','split',False),('splitb','split',True)]:
+    for b in (4,8,16):
+        for lanes in (8,16,32,64):
+            suffix = '' if lanes == 64 else '_' + str(lanes)
+            defs = dict(BITS=b, LANES=lanes, ELEMS=8)
+            if batched_shader: defs['BATCH'] = 1
+            targets.append((base + str(b) + suffix, shader, defs))
+            for width in (640,1024,2048,6144):
+                wdefs = dict(defs, WIDTH=width, FIXED_WIDTH=1)
+                if width==6144: wdefs['PARTIAL']=1
+                targets.append((base + str(b) + suffix + '_w' + str(width), shader, wdefs))
+            for e4w in (640, 6144):
+                targets.append((base + str(b) + suffix + '_w' + str(e4w) + '_e4', shader, dict(defs, WIDTH=e4w, ELEMS=4, FIXED_WIDTH=1, **({'PARTIAL':1} if e4w==6144 else {}))))
+build_family('shared', targets)

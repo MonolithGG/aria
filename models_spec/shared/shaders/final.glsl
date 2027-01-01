@@ -20,7 +20,7 @@ void main() {
             if(recent[k]==tok) { first=false; break; }
         }
         if(first) {
-            uint g=(p[0]==4096u)?(tok&4095u):(tok>>8u);
+            uint g=(p[1]!=0u)?(tok>>6u):((p[0]==4096u)?(tok&4095u):(tok>>8u));
             if(uint(s[MAXIMA+2u*g+1u])==tok) {
                 float v=s[MAXIMA+2u*g];
                 s[MAXIMA+2u*g]=(v>0.0)?(v/rep):(v*rep);
