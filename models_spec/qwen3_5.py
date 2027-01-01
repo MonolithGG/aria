@@ -65,7 +65,7 @@ def pack(folder: Path = DEFAULT, mode: str = 'mixed') -> Path:
 
     source = _find_safetensors(folder)
     tag = hashlib.sha256(f'{source.resolve()}:{source.stat().st_mtime_ns}:{source.stat().st_size}:qwen35v1'.encode()).hexdigest()[:16]
-    if mode == 'mixed':
+    if mode in ('mixed', 'q4'):
         tag += 'r'
     out = ROOT / 'cache' / f'{tag}-{mode}.aria'
     if out.exists():
@@ -171,7 +171,7 @@ def pack(folder: Path = DEFAULT, mode: str = 'mixed') -> Path:
             else:
                 h[8] = store(embed)
                 matrix(1, embed, 4 if bits_code == 12 else bits_code, channels)
-                if bits_code == 12:
+                if bits_code in (4, 12):
                     h[9] = store((1.0 / channels).astype('<f4'))
             h[3] = store(final_norm)
             h[4] = store(rope_table)

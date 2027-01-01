@@ -100,6 +100,7 @@ public:
             check(bool(in) && top[6] == 0x41495241 && top[10] == 1 && top[11] == 3, "Invalid Aria Qwen3.5 weight file");
             bits = tableBits = top[0];
             if (bits == 12) { bits = 8; tableBits = 4; rerank = refine; }
+            else if (bits == 4) { rerank = refine; }
             check(bits == 4 || bits == 8 || bits == 16, "Invalid precision");
 
             Buffer* dsts[3] = {&embedBuf, &layerBuf[0], &layerBuf[1]};

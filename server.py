@@ -65,7 +65,69 @@ def split_thinking(text: str) -> tuple[str | None, str]:
         reasoning = text[start + len('<think>'):end].strip()
         content = text[end + len('</think>'):].lstrip('\r\n')
         return (reasoning or None), content
+    if start != -1 and end == -1:
+        return text[start + len('<think>'):].strip() or None, ''
     return None, text
+
+class ThinkStreamFilter:
+    """Routes <think>...</think> into reasoning_content and strips empty think tags in SSE."""
+    def __init__(self, active: bool):
+        self.active = active
+        self.state = 'init' if active else 'content'
+        self.buf = ''
+
+    def feed(self, chunk: str) -> list[tuple[str, str]]:
+        if not self.active:
+            return [('content', chunk)] if chunk else []
+        self.buf += chunk
+        out = []
+        while self.buf:
+            if self.state == 'init':
+                s = self.buf.lstrip(' \t\r\n')
+                if not s:
+                    return out
+                if '<think>'.startswith(s):
+                    return out  # wait for more chars
+                if s.startswith('<think>'):
+                    self.buf = s[len('<think>'):].lstrip('\r\n')
+                    self.state = 'think'
+                    continue
+                self.state = 'content'
+                out.append(('content', self.buf))
+                self.buf = ''
+            elif self.state == 'think':
+                end = self.buf.find('</think>')
+                if end != -1:
+                    part = self.buf[:end].rstrip('\r\n')
+                    if part:
+                        out.append(('reasoning_content', part))
+                    self.buf = self.buf[end + len('</think>'):]
+                    self.state = 'after_think'
+                    continue
+                safe = len(self.buf) - len('</think>')
+                if safe > 0:
+                    part = self.buf[:safe]
+                    if part.strip():
+                        out.append(('reasoning_content', part))
+                    self.buf = self.buf[safe:]
+                return out
+            elif self.state == 'after_think':
+                self.buf = self.buf.lstrip('\r\n')
+                if not self.buf:
+                    return out
+                self.state = 'content'
+            else:
+                out.append(('content', self.buf))
+                self.buf = ''
+        return out
+
+    def flush(self) -> list[tuple[str, str]]:
+        if not self.buf:
+            return []
+        key = 'reasoning_content' if self.state == 'think' else 'content'
+        val = self.buf.strip() if self.state in ('init', 'after_think') else self.buf
+        self.buf = ''
+        return [(key, val)] if val else []
 
 def _parse_stop(stop) -> list[str]:
     if stop is None:
@@ -230,15 +292,22 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                     'id': req_id, 'object': 'chat.completion.chunk', 'created': ts, 'model': req_model,
                     'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': ''}, 'finish_reason': None}],
                 })
+                flt = ThinkStreamFilter(ai.family == 'qwen3_5')
                 try:
                     with lock:
                         for kind, payload in ai.stream_generate(prompt_ids, count, stop=True, **kw):
                             if kind == 'delta' and payload:
-                                self._send_sse({
-                                    'id': req_id, 'object': 'chat.completion.chunk', 'created': ts, 'model': req_model,
-                                    'choices': [{'index': 0, 'delta': {'content': payload}, 'finish_reason': None}],
-                                })
+                                for field, piece in flt.feed(payload):
+                                    self._send_sse({
+                                        'id': req_id, 'object': 'chat.completion.chunk', 'created': ts, 'model': req_model,
+                                        'choices': [{'index': 0, 'delta': {field: piece}, 'finish_reason': None}],
+                                    })
                             elif kind == 'done':
+                                for field, piece in flt.flush():
+                                    self._send_sse({
+                                        'id': req_id, 'object': 'chat.completion.chunk', 'created': ts, 'model': req_model,
+                                        'choices': [{'index': 0, 'delta': {field: piece}, 'finish_reason': None}],
+                                    })
                                 self._send_sse({
                                     'id': req_id, 'object': 'chat.completion.chunk', 'created': ts, 'model': req_model,
                                     'choices': [{'index': 0, 'delta': {}, 'finish_reason': payload['finish_reason']}],

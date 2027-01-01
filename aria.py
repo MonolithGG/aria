@@ -19,8 +19,9 @@ class Aria:
         self.params = params or self.spec.default_params(mode)
         self.mode = mode
         binary = pack(self.model, 'mixed' if mode == 'fast' else mode)
+        use_rerank = (mode == 'mixed') or (mode == 'q4' and self.family == 'qwen3_5')
         self.p = subprocess.Popen(
-            [ROOT / exe, binary, *map(str, self.params), str(int(mode == 'mixed'))],
+            [ROOT / exe, binary, *map(str, self.params), str(int(use_rerank))],
             cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True, encoding='utf8', bufsize=1,
         )
