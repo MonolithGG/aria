@@ -1,0 +1,370 @@
+"""OpenAI-compatible HTTP API server for Aria (/v1/chat/completions, /v1/completions, /v1/models)."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json, sys, threading, time, uuid
+
+def _extract_text(content) -> str:
+    if content is None:
+        return ''
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and item.get('type') == 'text':
+                parts.append(str(item.get('text', '')))
+        return ''.join(parts)
+    return str(content)
+
+def format_chat(family: str, messages: list, enable_thinking: bool = True) -> tuple[str, list[str]]:
+    if not isinstance(messages, list) or not messages:
+        raise ValueError('messages must be a non-empty list')
+    if family == 'qwen3_5':
+        out = []
+        for msg in messages:
+            role = str(msg.get('role', 'user')).strip().lower()
+            text = _extract_text(msg.get('content', ''))
+            if role not in ('system', 'user', 'assistant'):
+                role = 'user'
+            out.append(f'<|im_start|>{role}\n{text}<|im_end|>\n')
+        if enable_thinking:
+            out.append('<|im_start|>assistant\n')
+        else:
+            out.append('<|im_start|>assistant\n<think>\n\n</think>\n\n')
+        return ''.join(out), ['<|im_end|>', '<|endoftext|>']
+
+    if family == 'gemma3':
+        sys_parts = []
+        turns = []
+        for msg in messages:
+            role = str(msg.get('role', 'user')).strip().lower()
+            text = _extract_text(msg.get('content', ''))
+            if role == 'system':
+                sys_parts.append(text)
+            else:
+                g_role = 'model' if role == 'assistant' else 'user'
+                turns.append((g_role, text))
+        if sys_parts:
+            prefix = '\n'.join(sys_parts).strip() + '\n\n'
+            if turns and turns[0][0] == 'user':
+                turns[0] = ('user', prefix + turns[0][1])
+            else:
+                turns.insert(0, ('user', prefix))
+        out = [f'<start_of_turn>{r}\n{t}<end_of_turn>\n' for r, t in turns]
+        out.append('<start_of_turn>model\n')
+        return ''.join(out), ['<end_of_turn>']
+
+    # Generic fallback
+    out = [f"{msg.get('role', 'user')}: {_extract_text(msg.get('content', ''))}\n" for msg in messages]
+    out.append('assistant:')
+    return ''.join(out), []
+
+def split_thinking(text: str) -> tuple[str | None, str]:
+    start = text.find('<think>')
+    end = text.find('</think>')
+    if start != -1 and end != -1 and end > start:
+        reasoning = text[start + len('<think>'):end].strip()
+        content = text[end + len('</think>'):].lstrip('\r\n')
+        return (reasoning or None), content
+    return None, text
+
+def _parse_stop(stop) -> list[str]:
+    if stop is None:
+        return []
+    if isinstance(stop, str):
+        return [stop] if stop else []
+    if isinstance(stop, list):
+        return [str(s) for s in stop if s]
+    return []
+
+def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = None,
+          default_thinking: bool = True, default_temp: float = 0.7, default_rep: float = 1.15,
+          default_min_p: float = 0.05):
+    lock = threading.Lock()
+    created_at = int(time.time())
+    model_id = ai.model.name
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, fmt, *args):
+            sys.stderr.write(f'[aria-api] {self.address_string()} - {fmt % args}\n')
+            sys.stderr.flush()
+
+        def _cors(self):
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Access-Control-Allow-Headers', 'Authorization, Content-Type')
+            self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+
+        def _send_json(self, code: int, payload: dict):
+            body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            self.send_response(code)
+            self._cors()
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_error(self, code: int, message: str, err_type: str = 'invalid_request_error'):
+            self._send_json(code, {'error': {'message': message, 'type': err_type, 'code': code}})
+
+        def _check_auth(self) -> bool:
+            if not api_key:
+                return True
+            auth = self.headers.get('Authorization', '')
+            if auth == f'Bearer {api_key}':
+                return True
+            self._send_error(401, 'Invalid or missing API key.', 'authentication_error')
+            return False
+
+        def _read_json(self) -> dict | None:
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                raw = self.rfile.read(length) if length > 0 else b'{}'
+                data = json.loads(raw.decode('utf-8'))
+                if not isinstance(data, dict):
+                    raise ValueError('JSON body must be an object')
+                return data
+            except Exception as e:
+                self._send_error(400, f'Invalid JSON body: {e}')
+                return None
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self._cors()
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+        def do_GET(self):
+            path = self.path.split('?', 1)[0]
+            if path == '/health':
+                self._send_json(200, {
+                    'status': 'ok',
+                    'model': model_id,
+                    'family': ai.family,
+                    'mode': ai.mode,
+                    'device': ai.device,
+                    'context_length': ai.spec.CAPACITY,
+                })
+                return
+            if not self._check_auth():
+                return
+            if path in ('/v1/models', '/models'):
+                self._send_json(200, {
+                    'object': 'list',
+                    'data': [{
+                        'id': model_id,
+                        'object': 'model',
+                        'created': created_at,
+                        'owned_by': 'monolith',
+                        'context_length': ai.spec.CAPACITY,
+                    }],
+                })
+                return
+            self._send_error(404, f'Unknown endpoint: {path}', 'not_found_error')
+
+        def do_POST(self):
+            if not self._check_auth():
+                return
+            path = self.path.split('?', 1)[0]
+            if path in ('/v1/chat/completions', '/chat/completions'):
+                self._handle_chat()
+            elif path in ('/v1/completions', '/completions'):
+                self._handle_completion()
+            else:
+                self._send_error(404, f'Unknown endpoint: {path}', 'not_found_error')
+
+        def _sampling_args(self, req: dict, prompt_ids: list[int], extra_stops: list[str]):
+            max_tok = req.get('max_completion_tokens', req.get('max_tokens', 512))
+            max_tok = int(max_tok) if max_tok is not None else 512
+            avail = ai.spec.CAPACITY - len(prompt_ids)
+            if avail < 1:
+                raise ValueError(f'Prompt length ({len(prompt_ids)}) exceeds context ({ai.spec.CAPACITY}).')
+            count = max(1, min(max_tok, avail))
+            temp = float(req.get('temperature', default_temp))
+            rep = float(req.get('repetition_penalty', default_rep))
+            rep_win = int(req.get('repetition_window', 64))
+            min_p = float(req.get('min_p', default_min_p))
+            seed = req.get('seed', None)
+            if seed is not None:
+                seed = int(seed)
+            stops = list(dict.fromkeys(extra_stops + _parse_stop(req.get('stop'))))
+            return count, dict(
+                rep_penalty=rep, rep_window=rep_win, temperature=temp,
+                min_p=min_p, seed=seed, stop_strings=stops,
+            )
+
+        def _start_sse(self):
+            self.send_response(200)
+            self._cors()
+            self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+
+        def _send_sse(self, data):
+            line = f'data: {json.dumps(data, ensure_ascii=False)}\n\n' if not isinstance(data, str) else f'data: {data}\n\n'
+            self.wfile.write(line.encode('utf-8'))
+            self.wfile.flush()
+
+        def _handle_chat(self):
+            req = self._read_json()
+            if req is None:
+                return
+            try:
+                thinking = bool(req.get('enable_thinking', default_thinking))
+                prompt_text, family_stops = format_chat(ai.family, req.get('messages'), enable_thinking=thinking)
+                prompt_ids = ai.encode(prompt_text)
+                count, kw = self._sampling_args(req, prompt_ids, family_stops)
+            except Exception as e:
+                self._send_error(400, str(e))
+                return
+
+            stream = bool(req.get('stream', False))
+            req_id = f'chatcmpl-{uuid.uuid4().hex[:24]}'
+            ts = int(time.time())
+            req_model = str(req.get('model') or model_id)
+
+            if stream:
+                self._start_sse()
+                self._send_sse({
+                    'id': req_id, 'object': 'chat.completion.chunk', 'created': ts, 'model': req_model,
+                    'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': ''}, 'finish_reason': None}],
+                })
+                try:
+                    with lock:
+                        for kind, payload in ai.stream_generate(prompt_ids, count, stop=True, **kw):
+                            if kind == 'delta' and payload:
+                                self._send_sse({
+                                    'id': req_id, 'object': 'chat.completion.chunk', 'created': ts, 'model': req_model,
+                                    'choices': [{'index': 0, 'delta': {'content': payload}, 'finish_reason': None}],
+                                })
+                            elif kind == 'done':
+                                self._send_sse({
+                                    'id': req_id, 'object': 'chat.completion.chunk', 'created': ts, 'model': req_model,
+                                    'choices': [{'index': 0, 'delta': {}, 'finish_reason': payload['finish_reason']}],
+                                    'usage': {
+                                        'prompt_tokens': payload['prompt'],
+                                        'completion_tokens': payload['count'],
+                                        'total_tokens': payload['prompt'] + payload['count'],
+                                    },
+                                })
+                    self._send_sse('[DONE]')
+                except BrokenPipeError:
+                    pass
+                return
+
+            try:
+                with lock:
+                    result = None
+                    for kind, payload in ai.stream_generate(prompt_ids, count, stop=True, **kw):
+                        if kind == 'done':
+                            result = payload
+                reasoning, content = split_thinking(result['text']) if ai.family == 'qwen3_5' else (None, result['text'])
+                message = {'role': 'assistant', 'content': content}
+                if reasoning is not None:
+                    message['reasoning_content'] = reasoning
+                self._send_json(200, {
+                    'id': req_id,
+                    'object': 'chat.completion',
+                    'created': ts,
+                    'model': req_model,
+                    'choices': [{
+                        'index': 0,
+                        'message': message,
+                        'finish_reason': result['finish_reason'],
+                    }],
+                    'usage': {
+                        'prompt_tokens': result['prompt'],
+                        'completion_tokens': result['count'],
+                        'total_tokens': result['prompt'] + result['count'],
+                    },
+                    'timings': {
+                        'first_token_ms': round(result['first_ms'], 2),
+                        'prompt_tps': round(result['prompt_tps'], 2),
+                        'decode_tps': round(result['decode_tps'], 2),
+                    },
+                })
+            except Exception as e:
+                self._send_error(500, str(e), 'server_error')
+
+        def _handle_completion(self):
+            req = self._read_json()
+            if req is None:
+                return
+            try:
+                prompt_text = _extract_text(req.get('prompt', ''))
+                if not prompt_text:
+                    raise ValueError('prompt must be a non-empty string')
+                prompt_ids = ai.encode(prompt_text)
+                count, kw = self._sampling_args(req, prompt_ids, [])
+            except Exception as e:
+                self._send_error(400, str(e))
+                return
+
+            stream = bool(req.get('stream', False))
+            req_id = f'cmpl-{uuid.uuid4().hex[:24]}'
+            ts = int(time.time())
+            req_model = str(req.get('model') or model_id)
+
+            if stream:
+                self._start_sse()
+                try:
+                    with lock:
+                        for kind, payload in ai.stream_generate(prompt_ids, count, stop=True, **kw):
+                            if kind == 'delta' and payload:
+                                self._send_sse({
+                                    'id': req_id, 'object': 'text_completion', 'created': ts, 'model': req_model,
+                                    'choices': [{'index': 0, 'text': payload, 'finish_reason': None}],
+                                })
+                            elif kind == 'done':
+                                self._send_sse({
+                                    'id': req_id, 'object': 'text_completion', 'created': ts, 'model': req_model,
+                                    'choices': [{'index': 0, 'text': '', 'finish_reason': payload['finish_reason']}],
+                                })
+                    self._send_sse('[DONE]')
+                except BrokenPipeError:
+                    pass
+                return
+
+            try:
+                with lock:
+                    result = None
+                    for kind, payload in ai.stream_generate(prompt_ids, count, stop=True, **kw):
+                        if kind == 'done':
+                            result = payload
+                self._send_json(200, {
+                    'id': req_id,
+                    'object': 'text_completion',
+                    'created': ts,
+                    'model': req_model,
+                    'choices': [{
+                        'index': 0,
+                        'text': result['text'],
+                        'finish_reason': result['finish_reason'],
+                    }],
+                    'usage': {
+                        'prompt_tokens': result['prompt'],
+                        'completion_tokens': result['count'],
+                        'total_tokens': result['prompt'] + result['count'],
+                    },
+                    'timings': {
+                        'first_token_ms': round(result['first_ms'], 2),
+                        'prompt_tps': round(result['prompt_tps'], 2),
+                        'decode_tps': round(result['decode_tps'], 2),
+                    },
+                })
+            except Exception as e:
+                self._send_error(500, str(e), 'server_error')
+
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    base = f'http://{host}:{port}'
+    print(f'Aria API server listening on {base}', file=sys.stderr)
+    print(f'  Model:   {model_id} ({ai.family}, {ai.mode}) on {ai.device}', file=sys.stderr)
+    print(f'  Context: {ai.spec.CAPACITY} tokens | Thinking: {"on" if default_thinking else "off"}', file=sys.stderr)
+    print(f'  Routes:  GET {base}/v1/models | POST {base}/v1/chat/completions | POST {base}/v1/completions | GET {base}/health', file=sys.stderr, flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()

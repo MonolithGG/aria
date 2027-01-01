@@ -96,6 +96,33 @@ Aria runs **O(1) GPU-resident repetition penalty** and **min-p Gumbel-Max sampli
 
 ---
 
+## OpenAI-compatible API server (`--serve`)
+
+Start a local OpenAI-compatible HTTP server (zero extra dependencies) with `--serve`:
+
+```powershell
+.\Aria.cmd --model qwen3.5-2b --mode q4 --serve
+.\Aria.cmd --model qwen3.5-2b --mode mixed --serve --host 0.0.0.0 --port 8080 --no-think
+.\Aria.cmd --model gemma3 --mode mixed --serve --port 8000 --api-key my-secret
+```
+
+| Endpoint | Description |
+| --- | --- |
+| `POST /v1/chat/completions` | Multi-turn chat completions (`system`/`user`/`assistant`), SSE `stream: true`, `stop`, `temperature`, `repetition_penalty`, `min_p`, `seed`, `enable_thinking`, `usage`, and `timings`. |
+| `POST /v1/completions` | Text completions (sync and SSE streaming). |
+| `GET /v1/models` | Lists the loaded model and context length. |
+| `GET /health` | Health check with model, family, precision mode, and GPU info. |
+
+Example request:
+
+```powershell
+curl http://127.0.0.1:8000/v1/chat/completions `
+  -H "Content-Type: application/json" `
+  -d '{"model":"qwen3.5-2b","messages":[{"role":"user","content":"Hello!"}],"max_tokens":128,"stream":true}'
+```
+
+---
+
 ## Engine architecture & optimizations
 
 - **Multi-bank VRAM weights**: large models (Qwen3.5-2B) are packed into 3 aligned banks (`embedBuf`, `layerBuf[0]`, `layerBuf[1]`), keeping every buffer under `1.5 GiB` so full BF16 (`3.51 GiB`) runs cleanly within Vulkan `maxStorageBufferRange` on 8 GiB cards.
@@ -109,6 +136,7 @@ Aria runs **O(1) GPU-resident repetition penalty** and **min-p Gumbel-Max sampli
 
 ```text
 ├── aria.py                  # Unified CLI, interactive session, and Python API
+├── server.py                # OpenAI-compatible HTTP API server (/v1/chat/completions)
 ├── pack.py                  # Unified model downloader/packer entry point
 ├── models_spec/             # Model family registry & packers (gemma3.py, qwen3_5.py)
 ├── engine/                  # Multi-model C++20 runtime (main.cpp, common.hpp, gemma3.hpp, qwen3_5.hpp)

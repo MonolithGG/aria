@@ -1,4 +1,4 @@
-"""Aria multi-model text frontend and persistent subprocess API."""
+"""Aria multi-model text frontend, persistent subprocess API, and OpenAI server CLI."""
 from pathlib import Path
 import argparse, os, random, subprocess, sys, json, statistics
 from tokenizers import Tokenizer
@@ -36,12 +36,16 @@ class Aria:
             raise RuntimeError(f'Aria stopped (code {self.p.wait()})')
         return msg.strip()
 
-    def generate(self, prompt, count, stop=True, dump='-', stream=False,
-                 rep_penalty=1.0, rep_window=64, temperature=0.0, min_p=0.05, seed=None):
+    def encode(self, prompt) -> list[int]:
         ids = self.tokenizer.encode(prompt).ids if isinstance(prompt, str) else list(prompt)
         bos = getattr(self.spec, 'BOS_ID', None)
         if bos is not None and (not ids or ids[0] != bos):
             ids = [bos] + ids
+        return ids
+
+    def stream_generate(self, prompt, count, stop=True, dump='-', rep_penalty=1.0,
+                        rep_window=64, temperature=0.0, min_p=0.05, seed=None, stop_strings=None):
+        ids = self.encode(prompt)
         if not ids or any(x < 0 or x >= self.spec.VOCAB for x in ids) or not (1 <= count <= self.spec.CAPACITY + 1 - len(ids)):
             raise ValueError(f'Input IDs must be valid and fit within context ({self.spec.CAPACITY} tokens).')
         if any(c.isspace() for c in str(dump)):
@@ -53,30 +57,87 @@ class Aria:
         )
         self.p.stdin.write(f"{count} {int(stop)} {dump} " + ' '.join(map(str, ids)) + '\n')
         self.p.stdin.flush()
+
+        eos_ids = set(getattr(self.spec, 'EOS_IDS', ()))
+        stops = [s for s in (stop_strings or []) if s]
+        max_stop_len = max((len(s) for s in stops), default=0)
         tokens = []
-        printed = ''
+        emitted = 0
+        stopped_by_str = False
+        final_text = ''
+
         while True:
             fields = self.line().split()
             if fields[0] == 'TOK':
                 tokens.extend(map(int, fields[1:]))
-                if stream:
-                    text = self.tokenizer.decode(tokens)
-                    if not text.endswith('\ufffd'):
-                        print(text[len(printed):], end='', flush=True)
-                        printed = text
+                if stopped_by_str:
+                    continue
+                clean_toks = [t for t in tokens if not (stop and t in eos_ids)]
+                text = self.tokenizer.decode(clean_toks, skip_special_tokens=False)
+                if stops:
+                    cut = -1
+                    for s in stops:
+                        idx = text.find(s)
+                        if idx != -1 and (cut == -1 or idx < cut):
+                            cut = idx
+                    if cut != -1:
+                        final_text = text[:cut]
+                        if cut > emitted:
+                            yield ('delta', final_text[emitted:cut])
+                            emitted = cut
+                        stopped_by_str = True
+                        continue
+                if text.endswith('\ufffd'):
+                    continue
+                safe_end = max(emitted, len(text) - max_stop_len) if max_stop_len > 1 else len(text)
+                if safe_end > emitted:
+                    yield ('delta', text[emitted:safe_end])
+                    emitted = safe_end
             elif fields[0] == 'DONE':
                 _, n, m, first, secs = fields
                 if int(n) != len(ids) or int(m) != len(tokens):
                     raise RuntimeError('Invalid response')
-                if stream:
-                    print()
-                return dict(
-                    ids=tokens, text=self.tokenizer.decode(tokens), prompt=len(ids), count=len(tokens),
+                hit_eos = stop and bool(tokens) and (tokens[-1] in eos_ids)
+                if not stopped_by_str:
+                    clean_toks = [t for t in tokens if not (stop and t in eos_ids)]
+                    final_text = self.tokenizer.decode(clean_toks, skip_special_tokens=False)
+                    if stops:
+                        cut = -1
+                        for s in stops:
+                            idx = final_text.find(s)
+                            if idx != -1 and (cut == -1 or idx < cut):
+                                cut = idx
+                        if cut != -1:
+                            final_text = final_text[:cut]
+                            stopped_by_str = True
+                    if len(final_text) > emitted:
+                        yield ('delta', final_text[emitted:])
+                        emitted = len(final_text)
+                finish_reason = 'stop' if (hit_eos or stopped_by_str) else 'length'
+                yield ('done', dict(
+                    ids=tokens, text=final_text, prompt=len(ids), count=len(tokens),
+                    finish_reason=finish_reason,
                     first_ms=float(first) * 1000, prompt_tps=len(ids) / float(first),
                     decode_tps=(len(tokens) - 1) / max(float(secs), 1e-12), decode_ms=float(secs) * 1000,
-                )
+                ))
+                return
             else:
                 raise RuntimeError('Invalid engine response')
+
+    def generate(self, prompt, count, stop=True, dump='-', stream=False,
+                 rep_penalty=1.0, rep_window=64, temperature=0.0, min_p=0.05, seed=None, stop_strings=None):
+        result = None
+        for kind, payload in self.stream_generate(
+            prompt, count, stop=stop, dump=dump, rep_penalty=rep_penalty,
+            rep_window=rep_window, temperature=temperature, min_p=min_p, seed=seed, stop_strings=stop_strings,
+        ):
+            if kind == 'delta' and stream:
+                print(payload, end='', flush=True)
+            elif kind == 'done':
+                result = payload
+        if stream:
+            print()
+        return result
 
     def close(self):
         if self.p.poll() is None:
@@ -90,7 +151,7 @@ class Aria:
     def __exit__(self, *args): self.close()
 
 def main():
-    parser = argparse.ArgumentParser(description='Aria | Multi-model GPU inference with Duna')
+    parser = argparse.ArgumentParser(description='Aria | Multi-model GPU inference & OpenAI API server with Duna')
     parser.add_argument('prompt', nargs='?')
     parser.add_argument('--model', default=str(DEFAULT), help='Model path or alias (gemma3, qwen3.5-2b)')
     parser.add_argument('--tokens', type=int, default=64)
@@ -103,9 +164,21 @@ def main():
     parser.add_argument('--min-p', type=float, default=0.05, help='Min-p sampling cutoff (default: 0.05)')
     parser.add_argument('--seed', type=int, default=None, help='RNG seed for reproducible sampling')
     parser.add_argument('--greedy', action='store_true', help='Force pure greedy decoding (argmax)')
+    parser.add_argument('--serve', action='store_true', help='Start OpenAI-compatible HTTP API server (/v1/chat/completions)')
+    parser.add_argument('--host', default='127.0.0.1', help='Server bind host (default: 127.0.0.1)')
+    parser.add_argument('--port', type=int, default=8000, help='Server listen port (default: 8000)')
+    parser.add_argument('--api-key', default=None, help='Optional Bearer API key for --serve')
+    parser.add_argument('--no-think', action='store_true', help='Disable <think> reasoning block by default in chat API (Qwen3.5)')
     a = parser.parse_args()
     with Aria(a.model, a.mode, a.params) as ai:
         print(f'Aria ({ai.family}) | {ai.device} | {ai.mode} | {ai.load_time:.2f} s to load', file=sys.stderr)
+        if a.serve:
+            from server import serve
+            temp = 0.0 if a.greedy else (0.7 if a.temp is None else a.temp)
+            rep = 1.0 if a.greedy else (1.15 if a.rep_penalty is None else a.rep_penalty)
+            serve(ai, host=a.host, port=a.port, api_key=a.api_key,
+                  default_thinking=not a.no_think, default_temp=temp, default_rep=rep, default_min_p=a.min_p)
+            return
         if a.bench:
             prompt = a.prompt or 'The capital of France is'
             temp = 0.0 if (a.greedy or a.temp is None) else a.temp
