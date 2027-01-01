@@ -853,30 +853,6 @@ export default function ChatApp() {
               <h2>
                 {t('emptyTitle')} <em>{t('emptyTitleAccent')}</em>
               </h2>
-              <p>{t('emptySubtitle')}</p>
-              {activeModel && (
-                <div className="chat-empty-model">
-                  {activeModel.label} · {activeModel.context_length.toLocaleString()} tokens
-                </div>
-              )}
-              <div className="chat-suggestions">
-                {(['suggestion1', 'suggestion2', 'suggestion3'] as const).map((key) => (
-                  <button
-                    key={key}
-                    type="button"
-                    className="chat-suggestion"
-                    onClick={() => {
-                      setComposer(t(key))
-                      window.setTimeout(() => {
-                        const textarea = document.querySelector<HTMLTextAreaElement>('.chat-composer textarea')
-                        textarea?.focus()
-                      }, 0)
-                    }}
-                  >
-                    {t(key)}
-                  </button>
-                ))}
-              </div>
             </div>
           </div>
         ) : (
