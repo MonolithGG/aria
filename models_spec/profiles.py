@@ -78,7 +78,7 @@ def configurations():
 
 def catalog(args):
     import argparse
-    parser=argparse.ArgumentParser(prog='Aria.cmd profiles',description='Estimate GPU storage without weights')
+    parser=argparse.ArgumentParser(prog='python aria.py profiles',description='Estimate GPU storage without weights')
     parser.add_argument('-q','--mode',choices=['bf16','mixed','q4','q8'],default='q4')
     parser.add_argument('-c','--context',type=int,default=4096)
     options=parser.parse_args(args)

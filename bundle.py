@@ -112,14 +112,14 @@ def select(model=None, mode=None, context=None, pack_file=None):
             raise ValueError('Model family does not match the pack.')
     else:
         if folder and folder.resolve() != get_spec(family).DEFAULT.resolve():
-            raise ValueError('Use Aria.cmd pack FOLDER first, then pass the resulting .aria path.')
+            raise ValueError('Use python aria.py pack FOLDER first, then pass the resulting .aria path.')
         if source and not folder:
             raise ValueError(f'Model not found: {source}')
         family = family or 'gemma3'
         matches = [p for p in available() if not p.variant and p.family == family and p.mode == (mode or 'mixed')
                    and (context is None or context <= p.capacity)]
         if not matches:
-            raise ValueError(f'No matching {family} pack. Use Aria.cmd pack FOLDER or Aria.cmd list.')
+            raise ValueError(f'No matching {family} pack. Use python aria.py pack FOLDER or python aria.py list.')
         item = max(matches, key=lambda p: (p.capacity, bool(p.tokenizer_size)))
     if mode and mode != item.mode:
         raise ValueError(f'Pack is {item.mode}, not {mode}. Omit --mode to detect it.')

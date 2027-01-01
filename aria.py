@@ -1,11 +1,18 @@
 """Aria multi-model text frontend, persistent subprocess API, and OpenAI server CLI."""
 from pathlib import Path
 import argparse, os, random, subprocess, sys, json, statistics
-from models_spec import ROOT, get_spec
+
+if __name__ == '__main__':
+    venv = Path(__file__).resolve().parent / '.venv'
+    python = venv / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    if python.is_file() and Path(sys.prefix).resolve() != venv.resolve():
+        sys.exit(subprocess.call([python, '-X', 'utf8', __file__, *sys.argv[1:]]))
+
+from models_spec import ROOT, get_spec, ENGINE
 from bundle import available, inspect, select
 
 class Aria:
-    def __init__(self, model=None, mode=None, params=None, exe='bin/aria.exe', rerank=True,
+    def __init__(self, model=None, mode=None, params=None, exe=ENGINE, rerank=True,
                  context=None, max_output_tokens=None, pack_file=None):
         item, folder = select(model, mode, context, pack_file)
         self.model = item.path
@@ -169,13 +176,13 @@ def main():
         return pack_main()
     if cmd == 'info':
         if len(args) != 2:
-            raise ValueError('Usage: Aria.cmd info FILE.aria')
+            raise ValueError('Usage: python aria.py info FILE.aria')
         print(inspect(args[1]))
         return
     if not args or cmd in ('list', '--smoke'):
         items = list(available())
         if not items:
-            print('No packs found. Run Aria.cmd pack FOLDER -q mixed or Aria.cmd run FILE.aria')
+            print('No packs found. Run python aria.py pack FOLDER -q mixed or python aria.py run FILE.aria')
             return
         if cmd != '--smoke':
             for i, item in enumerate(items, 1):
@@ -194,13 +201,13 @@ def main():
         if cmd in ('run','serve','bench'):
             args = args[1:]
         if not args or args[0].startswith('-'):
-            raise ValueError(f'Usage: Aria.cmd {cmd} FILE.aria [options]')
+            raise ValueError(f'Usage: python aria.py {cmd} FILE.aria [options]')
         args = ['-m', args[0], *args[1:]]
         if cmd == 'serve':
             args.append('--serve')
         if cmd == 'bench' and '--bench' not in args:
             args += ['--bench','5']
-    parser = argparse.ArgumentParser(prog='Aria.cmd', epilog='Commands: profiles, pack FOLDER, list, info FILE, run FILE, serve FILE, bench FILE', description='Aria | Multi-model GPU inference & OpenAI API server with Duna')
+    parser = argparse.ArgumentParser(prog='python aria.py', epilog='Commands: profiles, pack FOLDER, list, info FILE, run FILE, serve FILE, bench FILE', description='Aria | Multi-model GPU inference & OpenAI API server with Duna')
     parser.add_argument('prompt', nargs='?')
     parser.add_argument('-m','--model', default=None, help='Model path or alias (gemma3, qwen3.5-2b)')
     parser.add_argument('--tokens', type=int, default=64)

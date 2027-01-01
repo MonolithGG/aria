@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil,sys,subprocess,tempfile
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from models_spec import ROOT
+from models_spec import ROOT, ENGINE
 from models_spec.profiles import configurations,plan
 from models_spec.shared.graph import OPS
 
@@ -45,7 +45,7 @@ def smoke(arch):
                     f.write(bytes([15]))
                     f.seek(base+4*(p[1]+42*g.d//64))
                     f.write(bytes([0,0,128,63]))
-        result=subprocess.run(['bin/aria.exe',path,'32','32','32','32','32','8','8','1','4096'],
+        result=subprocess.run([ENGINE,path,'32','32','32','32','32','8','8','1','4096'],
                               cwd=ROOT,text=True,capture_output=True,input='9 0 - 42 42 42\nEXIT\n')
         tokens=[int(i) for line in result.stdout.splitlines() if line.startswith('TOK ') for i in line.split()[1:]]
         assert not result.returncode and tokens==[42]*9,(result.stderr,result.stdout)

@@ -29,21 +29,21 @@ Only Gemma 3 270M and Qwen3.5-2B had trained weights available. The other profil
 
 ### Reproduction
 
-Run from the Aria repository after preparing the test environment. The weight comparisons require the original local folders and their corresponding optimized packs. The synthetic shard and large-layout tests create temporary multi-GiB files.
+Run from the Aria repository after running python prepare.py --tests and activating .venv. The weight comparisons require the original local folders and their corresponding optimized packs. The synthetic shard and large-layout tests create temporary multi-GiB files.
 
 ~~~powershell
-.\build.cmd
-.\.venv\Scripts\python.exe tests\layouts.py
-.\.venv\Scripts\python.exe tests\operators.py
-.\.venv\Scripts\python.exe tests\shards.py
-.\.venv\Scripts\python.exe tests\large_smoke.py
-.\.venv\Scripts\python.exe tests\families.py gemma3 bf16
-.\.venv\Scripts\python.exe tests\families.py qwen3_5 bf16
-.\.venv\Scripts\python.exe tests\families.py qwen3_5 q4
-.\.venv\Scripts\python.exe tests\reference.py
-.\.venv\Scripts\python.exe tests\evaluate.py --check-only
-.\.venv\Scripts\python.exe tests\qwen3_5_validate.py
-.\benchmark-aria.cmd
+python build.py
+python tests/layouts.py
+python tests/operators.py
+python tests/shards.py
+python tests/large_smoke.py
+python tests/families.py gemma3 bf16
+python tests/families.py qwen3_5 bf16
+python tests/families.py qwen3_5 q4
+python tests/reference.py
+python tests/evaluate.py --check-only
+python tests/qwen3_5_validate.py
+python benchmark.py
 ~~~
 
 ## Machine interruption

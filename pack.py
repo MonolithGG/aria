@@ -77,7 +77,7 @@ def main():
     try:
         path = pack(a.source,a.mode,a.context,a.output,a.tokenizer,a.force)
         print(inspect(path))
-        print(f'Aria.cmd run "{path}"')
+        print(f'python aria.py run "{path}"')
     except (OSError, ValueError, KeyError, RuntimeError) as e:
         p.error(str(e))
 

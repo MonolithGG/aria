@@ -1,8 +1,9 @@
 """Model family registry and auto-detection for Aria."""
 from pathlib import Path
-import json
+import json, os
 
 ROOT = Path(__file__).resolve().parents[1]
+ENGINE = ROOT / 'bin' / ('aria.exe' if os.name == 'nt' else 'aria')
 DEFAULT = ROOT / 'models/gemma-3-270m'
 
 ALIASES = {

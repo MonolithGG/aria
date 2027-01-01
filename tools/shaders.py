@@ -8,13 +8,13 @@ os.chdir(root)
 glsl = shutil.which('glslangValidator') or next(
     (p for p in [
         Path('build/glslangValidator.exe'),
-        root.parent / 'duna/build/glslangValidator.exe',
+        Path(os.getenv('DUNA_ROOT', root.parent/'duna')) / 'build/glslangValidator.exe',
         Path(os.getenv('VULKAN_SDK', '.')) / 'Bin/glslangValidator.exe',
-    ] if p.exists()),
+    ] if os.name == 'nt' and p.exists()),
     None,
 )
 if not glsl:
-    sys.exit('glslangValidator.exe is required. See README.md.')
+    sys.exit('glslangValidator is required. See README.md.')
 
 def build_family(family: str, targets):
     src = Path('models_spec') / family / 'shaders'

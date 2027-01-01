@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess,sys,tempfile
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from models_spec import ROOT
+from models_spec import ROOT, ENGINE
 from models_spec.shared.graph import Graph,H,N,T
 from models_spec.qwen3_5.family import experts,linear_attention
 
@@ -51,7 +51,7 @@ def run(kind,n):
         dest=Path(tmp)/'scores.bin'
         with path.open('wb') as f:
             Graph(f,w,c,32,'bf16',arch).compile(layer)
-        subprocess.run(['bin/aria.exe',path,'32','32','32','32','32','4','1','0','32'],
+        subprocess.run([ENGINE,path,'32','32','32','32','32','4','1','0','32'],
                        input='1 0 '+str(dest.relative_to(ROOT))+' '+' '.join(map(str,ids))+'\nEXIT\n',
                        text=True,check=True,cwd=ROOT,stdout=subprocess.DEVNULL)
         actual=np.fromfile(dest,'f4')
