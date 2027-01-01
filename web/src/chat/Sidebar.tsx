@@ -113,7 +113,7 @@ export default function Sidebar({
       <aside className={`chat-sidebar ${open ? 'is-open' : ''}`} aria-label={t('appSection')}>
         <div className="chat-sidebar-top">
           <a className="chat-brand" href="/" title={t('backToSite')}>
-            <img src="/dunas-icon.svg" width={28} height={28} alt="" />
+            <img src="/mark.svg" width={30} height={22} alt="" />
             <span>{t('appName')}</span>
           </a>
           <button type="button" className="chat-icon-btn chat-sidebar-close" onClick={onClose} aria-label={t('closeMenu')}>

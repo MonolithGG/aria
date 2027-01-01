@@ -164,24 +164,33 @@
 }
 
 .chat-sidebar-top {
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 0 6px 10px;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 6px;
+  margin-bottom: 10px;
 }
 .chat-brand {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 9px;
   font-size: 15px;
   font-weight: 590;
   letter-spacing: -0.045em;
 }
 .chat-brand img {
-  border-radius: 7px;
+  display: block;
+  flex: none;
 }
 .chat-sidebar-close {
   display: none;
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
 }
 
 .chat-new-btn {
