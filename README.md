@@ -180,33 +180,34 @@ curl http://127.0.0.1:8000/v1/completions `
 
 ---
 
-## Web chat UI (The Dunas frontend + Aria server)
+## Web chat UI (integrated)
 
-The browser chat lives in the separate **[The Dunas](https://github.com/MonolithGG/the-dunas)** frontend (`src/chat/`, route `/chat`). The backend lives here in Aria: [`chat_server.py`](chat_server.py) serves the built The Dunas `dist/`, persists conversations and settings in a local **SQLite** database (`data/aria-chat.db`), lists and switches `.aria` packs by managing an Aria OpenAI API child process, and proxies streaming inference. No extra Python packages are required.
+The browser chat is part of Aria itself: the React/Vite frontend source lives in [`web/`](web/) and its built bundle in `web/dist/`. [`chat_server.py`](chat_server.py) serves that SPA, persists conversations and settings in a local **SQLite** database (`data/aria-chat.db`), lists and switches `.aria` packs by managing an Aria OpenAI API child process, and proxies streaming inference. No extra Python packages are required.
+
+The chat server starts with the `--web` flag or the `ARIA_WEB=1` environment variable:
 
 ~~~powershell
-# 1. Build the frontend once (in The Dunas checkout)
-bun install
-bun run build
-
-# 2. From the Aria checkout, start the web chat server
+# Standalone web chat server (all packs in models/ can be switched live)
 python aria.py web --host 127.0.0.1 --port 8080 --aria-port 8010
-# or: python chat_server.py --web-dir "../The Dunas/dist" --model qwen3.5-2b-mixed-ctx8192.aria
-# open http://127.0.0.1:8080/chat
+
+# Or attach the web UI to a model loaded via serve
+python aria.py serve qwen3.5-2b-q4-ctx8192.aria --web
+$env:ARIA_WEB = "1"; python aria.py serve qwen3.5-2b-q4-ctx8192.aria
+# open http://127.0.0.1:8080/
 ~~~
 
-The server auto-detects `The Dunas/dist` in the usual sibling layout, or pass `--web-dir`. `--model` chooses the initial pack; the model picker in the UI switches between every pack found in `models/` (chat-capable packs use `/v1/chat/completions`; base packs use `/v1/completions` continuation mode). The same port also proxies the capability-aware OpenAI endpoints under `/v1/*`.
+The prebuilt frontend is committed in `web/dist`; to rebuild after editing `web/src`, run `bun install && bun run build` inside `web/` (and `bun run dev` for a Vite dev server proxying `/api` and `/v1` to `127.0.0.1:8080`). `--model` chooses the initial pack; the model picker in the UI switches between every pack found in `models/` (chat-capable packs use `/v1/chat/completions`; base packs use `/v1/completions` continuation mode). `--web-dir` overrides the UI folder and `ARIA_WEB_DIR` does the same via environment. The same port also proxies the capability-aware OpenAI endpoints under `/v1/*`.
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /chat` | Built The Dunas chat SPA |
+| `GET /`, `GET /chat` | Built Aria chat SPA (`web/dist`) |
 | `GET /api/status`, `GET /api/models`, `POST /api/models/select` | Aria state, available `.aria` packs with capabilities, and live model switching |
 | `GET/POST/PATCH/DELETE /api/chats`, `.../messages` | SQLite chat history, rename, pin, delete, regenerate |
 | `GET/PUT /api/settings` | UI and generation settings persisted in SQLite |
 | `POST /api/infer/chat`, `POST /api/infer/completion` | Streaming proxy to the active Aria pack |
 | `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/completions` | Proxied OpenAI-compatible API for the active pack |
 
-For frontend development run `bun run dev` in The Dunas (Vite proxies `/api` to `127.0.0.1:8080`). The chat UI includes persistent chats, context monitor, model selector, settings (language PT-BR/EN, generation, context warning, data export/clear), streaming with timings, reasoning blocks, Markdown/code blocks, rename/pin/delete/regenerate and completion-only base model mode.
+The chat UI includes persistent chats, context monitor, model selector, settings (language PT-BR/EN, generation, context warning, data export/clear), streaming with timings, reasoning blocks, Markdown/code blocks, rename/pin/delete/regenerate and completion-only base model mode.
 
 ---
 

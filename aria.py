@@ -218,7 +218,7 @@ def main():
             args.append('--serve')
         if cmd == 'bench' and '--bench' not in args:
             args += ['--bench','5']
-    parser = argparse.ArgumentParser(prog='python aria.py', epilog='Commands: profiles, pack FOLDER, list, info FILE, run FILE, serve FILE, web, bench FILE', description='Aria | Multi-model GPU inference & OpenAI API server with Duna')
+    parser = argparse.ArgumentParser(prog='python aria.py', epilog='Commands: profiles, pack FOLDER, list, info FILE, run FILE, serve FILE [--web], web, bench FILE', description='Aria | Multi-model GPU inference & OpenAI API server with Duna')
     parser.add_argument('prompt', nargs='?')
     parser.add_argument('-m','--model', default=None, help='Model path or alias (gemma3, qwen3.5-2b, pascal-mini-base)')
     parser.add_argument('--tokens', type=int, default=64)
@@ -242,10 +242,23 @@ def main():
     chat.add_argument('--no-chat', dest='chat', action='store_false', help='Force completion-only API mode')
     parser.set_defaults(chat=None)
     parser.add_argument('--host', default='127.0.0.1', help='Server bind host (default: 127.0.0.1)')
-    parser.add_argument('--port', type=int, default=8000, help='Server listen port (default: 8000)')
+    parser.add_argument('--port', type=int, default=None, help='Server listen port (default: 8000; 8080 with --web)')
     parser.add_argument('--api-key', default=None, help='Optional Bearer API key for --serve')
     parser.add_argument('--no-think', action='store_true', help='Disable <think> reasoning block by default in chat API (Qwen3.5)')
+    parser.add_argument('--web', action='store_true', help='Serve the integrated Aria web chat UI (same as: python aria.py web)')
+    parser.add_argument('--aria-port', type=int, default=8010, help='Internal Aria API port used by the web chat server (default: 8010)')
+    parser.add_argument('--db', default=None, help='SQLite database path for the web chat server')
     a = parser.parse_args(args)
+    env_web = os.environ.get('ARIA_WEB', '').strip().lower() in ('1', 'true', 'yes', 'on')
+    if a.serve and (a.web or env_web):
+        from chat_server import main as web_main
+        argv = ['chat_server.py', '--host', a.host, '--port', str(a.port or 8080), '--aria-port', str(a.aria_port)]
+        if a.model:
+            argv += ['--model', a.model]
+        if a.db:
+            argv += ['--db', a.db]
+        sys.argv = argv
+        return web_main()
     out_tokens = a.max_output_tokens or a.tokens
     with Aria(a.model, a.mode, a.params, rerank=not a.no_rerank, context=a.context,
               max_output_tokens=a.max_output_tokens, pack_file=a.pack_file, batch=a.batch,
@@ -255,7 +268,7 @@ def main():
             from server import serve
             temp = 0.0 if a.greedy else (0.7 if a.temp is None else a.temp)
             rep = 1.0 if a.greedy else (1.15 if a.rep_penalty is None else a.rep_penalty)
-            serve(ai, host=a.host, port=a.port, api_key=a.api_key,
+            serve(ai, host=a.host, port=a.port or 8000, api_key=a.api_key,
                   default_thinking=not a.no_think, default_temp=temp, default_rep=rep, default_min_p=a.min_p,
                   default_max_tokens=a.max_output_tokens)
             return

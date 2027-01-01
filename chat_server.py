@@ -1,8 +1,10 @@
-"""Local Aria web chat server (backend for The Dunas frontend).
+"""Local Aria web chat server.
 
-Serves the built The Dunas React SPA, persists chats/settings in SQLite, switches
-Aria model packs by managing a local Aria OpenAI-compatible API subprocess, and
-proxies streaming inference. Uses only the Python standard library.
+Serves the bundled Aria chat SPA (web/dist), persists chats/settings in SQLite,
+switches Aria model packs by managing a local Aria OpenAI-compatible API
+subprocess, and proxies streaming inference. Uses only the Python standard
+library. Start it with `python aria.py web` or attach it to `serve` with
+`--web` / `ARIA_WEB=1`.
 """
 from pathlib import Path
 import argparse, atexit, http.client, json, mimetypes, os, re, sqlite3, struct, subprocess, sys, threading, time, uuid
@@ -29,14 +31,11 @@ def detect_web_dir(explicit=None):
     candidates = []
     if explicit:
         candidates.append(Path(explicit))
-    if os.environ.get('DUNAS_DIR'):
-        base = Path(os.environ['DUNAS_DIR'])
-        candidates += [base / 'dist', base]
+    if os.environ.get('ARIA_WEB_DIR'):
+        base = Path(os.environ['ARIA_WEB_DIR'])
+        candidates += [base, base / 'dist']
     candidates += [
-        ROOT.parent.parent / 'The Dunas' / 'dist',
-        ROOT.parent.parent / 'The Dunas',
-        ROOT.parent / 'The Dunas' / 'dist',
-        ROOT.parent / 'The Dunas',
+        ROOT / 'web' / 'dist',
         ROOT / 'web',
         ROOT / 'dist',
     ]
@@ -47,7 +46,7 @@ def detect_web_dir(explicit=None):
             continue
         if (candidate / 'index.html').is_file():
             return candidate
-    return (ROOT.parent.parent / 'The Dunas' / 'dist').resolve()
+    return (ROOT / 'web' / 'dist').resolve()
 
 def inspect_pack(path: Path):
     try:
@@ -73,7 +72,7 @@ def inspect_pack(path: Path):
         stem = path.name[:-5] if path.name.lower().endswith('.aria') else path.name
         base = re.sub(r'-(q4|q8|mixed|bf16)(?:-ctx\d+)?$', '', stem)
         model_label = LABELS.get(base, base.replace('-', ' '))
-        label = f'{model_label} · {mode.upper()}'
+        label = f'{model_label} · {mode}'
         return {
             'id': path.name,
             'filename': path.name,
@@ -366,9 +365,11 @@ class AriaManager:
                 pass
             cmd = [self.python_exe(), 'aria.py', 'serve', model['path'], '--host', '127.0.0.1', '--port', str(self.port)]
             flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
+            env = os.environ.copy()
+            env.pop('ARIA_WEB', None)
             try:
                 self.proc = subprocess.Popen(cmd, cwd=str(self.aria_dir), stdout=log, stderr=subprocess.STDOUT,
-                                             stdin=subprocess.DEVNULL, creationflags=flags)
+                                             stdin=subprocess.DEVNULL, creationflags=flags, env=env)
             finally:
                 log.close()
             deadline = time.time() + 180
@@ -489,7 +490,7 @@ def make_handler(db: ChatDB, manager: AriaManager, infer_lock: threading.Lock, s
             if path in ('/api/health', '/api/status'):
                 payload = self._status_payload()
                 if path == '/api/health':
-                    payload = {'status': 'ok', 'service': 'the-dunas-chat', 'aria': payload}
+                    payload = {'status': 'ok', 'service': 'aria-chat', 'aria': payload}
                 self._send_json(200, payload)
                 return
             if path == '/api/models':
@@ -534,9 +535,9 @@ def make_handler(db: ChatDB, manager: AriaManager, infer_lock: threading.Lock, s
             if not target.is_file():
                 target = dist / 'index.html'
             if not target.is_file():
-                body = ('<!doctype html><meta charset="utf-8"><title>The Dunas Chat</title>'
+                body = ('<!doctype html><meta charset="utf-8"><title>Aria Chat</title>'
                         '<body style="background:#050505;color:#eee;font-family:sans-serif;padding:40px">'
-                        '<h1>The Dunas Chat</h1><p>Frontend not built. Run <code>bun run build</code> in The Dunas, '
+                        '<h1>Aria Chat</h1><p>Frontend not built. Run <code>bun run build</code> in <code>aria/web</code>, '
                         'or use <code>bun run dev</code> with the Vite proxy.</p></body>').encode()
                 self._send_bytes(200, body, 'text/html; charset=utf-8')
                 return
@@ -797,10 +798,11 @@ def main():
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--aria-port', type=int, default=8010)
-    parser.add_argument('--model', default=None, help='Pack filename/id to load initially')
-    parser.add_argument('--web-dir', default=None, help='Path to The Dunas dist/ or project folder')
+    parser.add_argument('--model', default=None, help='Pack filename/id/path to load initially')
+    parser.add_argument('--web-dir', default=None, help='Path to the built web UI (default: aria/web/dist)')
     parser.add_argument('--db', default=str(DEFAULT_DB))
     args = parser.parse_args()
+
 
     aria_dir = ROOT
     web_dir = detect_web_dir(args.web_dir)
@@ -817,10 +819,11 @@ def main():
     saved = db.get_settings().get('active_model')
     wanted = args.model or saved or next((m['id'] for m in models if m['id'] == 'qwen3.5-2b-mixed-ctx8192.aria'),
                                          models[0]['id'])
-    initial = next((m for m in models if m['id'] == wanted), None)
+    wanted_name = Path(wanted).name if wanted else wanted
+    initial = next((m for m in models if m['id'] == wanted_name), None)
     if not initial:
         # allow passing model label/base name or unique substring
-        matches = [m for m in models if wanted.lower() in m['id'].lower()]
+        matches = [m for m in models if wanted_name.lower() in m['id'].lower()]
         initial = matches[0] if len(matches) == 1 else None
     if not initial:
         raise SystemExit(f'Model not found: {wanted}')
@@ -841,12 +844,12 @@ def main():
     server = ThreadingHTTPServer((args.host, args.port), handler)
     server.daemon_threads = True
     base = f'http://{args.host}:{args.port}'
-    print(f'The Dunas Chat listening on {base}', flush=True)
+    print(f'Aria Chat listening on {base}', flush=True)
     print(f'  Aria:  {aria_dir} (managed port {args.aria_port})', flush=True)
     print(f'  Web:   {web_dir}', flush=True)
     print(f'  Models: {len(models)} packs | initial {initial["id"]}', flush=True)
     print(f'  DB:    {Path(args.db).resolve()}', flush=True)
-    print(f'  Open:  {base}/chat', flush=True)
+    print(f'  Open:  {base}/', flush=True)
     print(f'  API:   {base}/v1/models | {base}/api/chats | {base}/api/models', flush=True)
     try:
         server.serve_forever()
