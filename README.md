@@ -10,123 +10,123 @@
 </p>
 
 <p align="center">
-  <strong>Motor de inferência Gemma 3 270M em AMD Polaris sobre a API pública da <a href="https://github.com/MonolithGG/duna">Duna</a>.</strong><br>
-  KV cache residente em VRAM, decodificação BF16 e quantizada (Q8 / Misto / Q4) em shaders SPIR-V — sem PyTorch, llama.cpp ou ROCm na inferência.
+  <strong>Gemma 3 270M inference engine on AMD Polaris built on <a href="https://github.com/MonolithGG/duna">Duna</a>'s public API.</strong><br>
+  GPU-resident KV cache, BF16 and quantized decoding (Q8 / Mixed / Q4) via custom SPIR-V shaders — no PyTorch, llama.cpp, or ROCm at inference time.
 </p>
 
 ---
 
-## Visão geral
+## Overview
 
-A **Aria** é um motor de geração de texto construído como projeto independente sobre a biblioteca **[Duna](https://github.com/MonolithGG/duna)**. O executável C++ ([`engine.cpp`](engine.cpp)) utiliza exclusivamente a API pública da Duna para alocar buffers na GPU, carregar 11 kernels SPIR-V personalizados ([`shaders/`](shaders/)) e encadear a inferência inteira em Vulkan. O frontend em Python ([`aria.py`](aria.py)) cuida apenas da preparação dos pesos, tokenização e exibição.
+**Aria** is a standalone text-generation engine built on top of the **[Duna](https://github.com/MonolithGG/duna)** compute library. The C++ runtime ([`engine.cpp`](engine.cpp)) uses exclusively Duna's public API to allocate VRAM buffers, load 11 custom SPIR-V compute shaders ([`shaders/`](shaders/)), and chain the full forward pass on Vulkan. The Python driver ([`aria.py`](aria.py)) handles weight packing, tokenization, and terminal output.
 
-Na GPU de referência (**AMD Radeon RX 580 2048SP 8 GiB**, driver Vulkan `26.12.1`), o modo padrão (`mixed`) atinge **399,4 tokens/s** em geração contínua e **46/51** prefixos coincidentes com a referência FP32 em Transformers na CPU; o modo `bf16` alcança **51/51** com erro absoluto máximo de **`4,4 × 10⁻⁵`**.
+On the reference GPU (**AMD Radeon RX 580 2048SP 8 GiB**, Vulkan driver `26.12.1`), the default `mixed` mode reaches **399.4 tok/s** during decoding with **46/51** exact prefix matches against a CPU FP32 Transformers reference; `bf16` achieves **51/51** with a max absolute logit error of **`4.4 × 10⁻⁵`**.
 
 ---
 
-## Desempenho e fidelidade na RX 580 2048SP (v0.1)
+## Performance & fidelity on RX 580 2048SP (v0.1)
 
-Geração gulosa de 129 tokens em sequência única (mediana dos 128 tokens após o primeiro, incluindo leitura de lotes e comunicação com o processo C++). Relatórios completos em [`reports/v01/aria-performance.csv`](reports/v01/aria-performance.csv), [`aria-correctness.csv`](reports/v01/aria-correctness.csv) e [`aria-validation.txt`](reports/v01/aria-validation.txt).
+Greedy decoding of 129 tokens in a single sequence (median decode speed across the 128 tokens following the first, including batch readback and C++ IPC). Full logs in [`reports/v01/aria-performance.csv`](reports/v01/aria-performance.csv), [`aria-correctness.csv`](reports/v01/aria-correctness.csv), and [`aria-validation.txt`](reports/v01/aria-validation.txt).
 
-| Modo | Corpo / Vocab. | Geração PT-BR | Primeiro token | Pós-prompt (122 tok) | Ponta a ponta | Prefixos exatos* |
+| Mode | Body / Vocab | Decode (PT-BR) | Time to first token | Decode (122-tok prompt) | End-to-end | Exact prefixes* |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`mixed`** *(padrão)* | Q8 / Q4 + reav. BF16 | **399,4 tok/s** | `12,72 ms` | 371,5 tok/s | 384,7 tok/s | **46 / 51** |
-| **`bf16`** | BF16 / BF16 | 252,8 tok/s | `16,58 ms` | 241,3 tok/s | 246,3 tok/s | **51 / 51** |
-| **`q8`** | Q8 / Q8 | 379,8 tok/s | `12,43 ms` | 340,3 tok/s | 368,5 tok/s | 29 / 51 |
-| **`fast`** | Q8 / Q4 direto | 421,9 tok/s | `12,52 ms` | 389,0 tok/s | 407,7 tok/s | 3 / 51 |
-| **`q4`** *(experimental)* | Q4 / Q4 | **464,7 tok/s** | `11,46 ms` | 431,9 tok/s | 448,7 tok/s | 5 / 51 |
+| **`mixed`** *(default)* | Q8 / Q4 + BF16 rerank | **399.4 tok/s** | `12.72 ms` | 371.5 tok/s | 384.7 tok/s | **46 / 51** |
+| **`bf16`** | BF16 / BF16 | 252.8 tok/s | `16.58 ms` | 241.3 tok/s | 246.3 tok/s | **51 / 51** |
+| **`q8`** | Q8 / Q8 | 379.8 tok/s | `12.43 ms` | 340.3 tok/s | 368.5 tok/s | 29 / 51 |
+| **`fast`** | Q8 / Q4 direct | 421.9 tok/s | `12.52 ms` | 389.0 tok/s | 407.7 tok/s | 3 / 51 |
+| **`q4`** *(experimental)* | Q4 / Q4 | **464.7 tok/s** | `11.46 ms` | 431.9 tok/s | 448.7 tok/s | 5 / 51 |
 
-<sub>* Soma dos tokens corretos até a primeira divergência frente ao Transformers 4.55.4 (FP32 CPU) em 5 prompts de validação, incluindo um prompt de 552 tokens (`1.310.720` logits comparados em BF16; erro absoluto máximo `0,000044`, similaridade de cosseno `1,000000`). Carregamento do motor com cache pronto leva ~2 s.</sub>
+<sub>* Sum of matching tokens before the first divergence against Transformers 4.55.4 (FP32 CPU) across 5 validation prompts, including a 552-token prompt (`1,310,720` logits compared in BF16; max absolute error `0.000044`, cosine similarity `1.000000`). Cold engine load with cached weights takes ~2 s.</sub>
 
 ---
 
-## Início rápido
+## Quick start
 
-### 1. Preparar ambiente e pesos
+### 1. Set up environment and weights
 
-No Windows x64 com `uv` ou Python 3.12 instalado, execute:
+On Windows x64 with `uv` or Python 3.12 installed, run:
 
 ```powershell
 .\preparar.cmd
 ```
 
-O script cria `.venv/`, instala `numpy` e `tokenizers`, baixa os pesos públicos do Gemma 3 270M (se ausentes) e empacota o cache do modo `mixed`. A primeira execução em outro modo gera o respectivo cache local; depois disso tudo roda 100% offline.
+This creates `.venv/`, installs `numpy` and `tokenizers`, downloads the public Gemma 3 270M weights (if not present), and packs the `mixed` weight cache. The first run in any other precision creates its corresponding cache; subsequent runs work fully offline.
 
-### 2. Gerar texto
+### 2. Generate text
 
-Abra `.\Aria.cmd` para modo interativo (mantém o modelo residente na GPU, inicia cada continuação com contexto limpo e encerra em linha vazia) ou passe o prompt via CLI:
+Launch `.\Aria.cmd` for interactive mode (keeps the model resident on the GPU, starts each continuation with a fresh context, and exits on an empty line) or pass a prompt on the command line:
 
 ```powershell
-.\Aria.cmd "A cidade de São Paulo é" --tokens 64
+.\Aria.cmd "The capital of France is" --tokens 64
 .\Aria.cmd "The capital of France is" --mode bf16 --tokens 32
 .\Aria.cmd --mode mixed --bench 7 --tokens 129
 .\Aria.cmd --mode q4 --bench 7 --tokens 129
 ```
 
-> **Nota:** o Gemma 3 270M usado aqui é o **modelo base** (treinado para continuação de texto, sem ajuste de instruções/chat).
+> **Note:** Gemma 3 270M here is the **base model** (pretrained for text continuation, not instruction-tuned for chat).
 
 ---
 
-## Modos de inferência
+## Inference modes
 
-| Modo | Precisão dos pesos | Estratégia de seleção | Quando usar |
+| Mode | Weight precision | Selection strategy | Best for |
 | --- | --- | --- | --- |
-| `mixed` | Corpo Q8 · Vocabulário Q4 + BF16 | Seleciona 4.096 candidatos em grupos intercalados e reavalia em BF16 | **Padrão** — equilíbrio entre velocidade e fidelidade |
-| `bf16` | Corpo BF16 · Vocabulário BF16 | Pesos originais acumulados em FP32 | Máxima fidelidade numérica (51/51 com a referência) |
-| `q8` | Corpo Q8 · Vocabulário Q8 | Quantização simétrica por linha | Alta velocidade sem reavaliação em duas etapas |
-| `fast` | Corpo Q8 · Vocabulário Q4 | Argmax direto sobre os logits aproximados | Latência mínima com menor aderência ao BF16 |
-| `q4` | Corpo Q4 (blocos de 64) · Vocab. Q4 | Experimental; maior taxa em testes curtos | Exploração de largura de banda (maior divergência de texto) |
+| `mixed` | Q8 body · Q4 + BF16 vocab | Selects 4,096 interleaved candidates and reranks them with BF16 weights | **Default** — best balance of speed and fidelity |
+| `bf16` | BF16 body · BF16 vocab | Original weights accumulated in FP32 | Maximum numerical fidelity (51/51 exact match) |
+| `q8` | Q8 body · Q8 vocab | Per-row symmetric quantization | High throughput without two-stage reranking |
+| `fast` | Q8 body · Q4 vocab | Direct argmax over approximate logits | Lowest latency when strict BF16 parity isn't needed |
+| `q4` | Q4 body (64-weight blocks) · Q4 vocab | Experimental; highest throughput on short runs | Bandwidth exploration (higher text divergence) |
 
-Em todos os modos, a tabela de embeddings de entrada permanece em BF16 e o motor corrige diferenças de escala entre colunas da projeção de saída.
-
----
-
-## Arquitetura do motor
-
-- **Execução 100% via Duna/Vulkan**: utiliza o dispositivo Vulkan índice `0` com exigência de `wave64` e operações de subgrupo aritméticas e de shuffle.
-- **Prefill em blocos causais**: processa o prompt em blocos paralelos de 8 tokens (reduzindo o TTFT em BF16 de `259,8 ms` para `66,4 ms` no prompt de 122 tokens) e trata o restante individualmente.
-- **Decodificação em lote**: gera tokens de forma autorregressiva (gulosa, sequência única) e lê IDs de volta para a CPU em lotes, interrompendo no primeiro token `EOS`.
-- **KV cache residente em VRAM (janela de 32.768 tokens)**:
-  - **15 camadas locais**: mantidas em buffers circulares de 520 entradas para preservar a janela deslizante de 512 durante a leitura paralela.
-  - **3 camadas globais**: retêm o contexto completo.
-- **Ativações em FP32**: atenção, RMSNorm e RoPE operam em FP32 para estabilidade numérica.
+Across all modes, the input embedding table remains in BF16 and the engine compensates for per-column scale differences in the output projection.
 
 ---
 
-## Pesos do modelo
+## Engine architecture
 
-O modelo alvo é o [`google/gemma-3-270m`](https://huggingface.co/google/gemma-3-270m). Como o download direto requer autenticação, o script padrão usa a distribuição pública [`unsloth/gemma-3-270m`](https://huggingface.co/unsloth/gemma-3-270m/tree/edcf1fe394ee1168e7c5538afd104cfb1f7947e6) (`268.098.176` parâmetros BF16; SHA-256 testado: `abb58eb73aece5163624090d5383c59cbcdb9e9539ec84cb864f74386c4b21d5`).
+- **Pure Duna / Vulkan execution**: targets Vulkan device index `0`, requiring `wave64` with arithmetic and shuffle subgroup operations.
+- **Chunked causal prefill**: processes prompts in parallel 8-token causal blocks (cutting BF16 TTFT from `259.8 ms` to `66.4 ms` on the 122-token prompt) and handles tail tokens individually.
+- **Batched autoregressive decode**: greedy single-sequence decoding with batched token ID readback to CPU, stopping at the first `EOS` token.
+- **VRAM-resident KV cache (32,768-token context)**:
+  - **15 local sliding-window layers**: stored in 520-entry ring buffers to preserve the 512-token window during parallel reads.
+  - **3 global layers**: retain the full context window.
+- **FP32 activations**: attention, RMSNorm, and RoPE run in FP32 for numerical stability.
 
-Para apontar para uma cópia local autorizada (com `model.safetensors`, `tokenizer.json` e `config.json`), passe `--model`:
+---
+
+## Model weights
+
+The target model is [`google/gemma-3-270m`](https://huggingface.co/google/gemma-3-270m). Because direct download requires authentication, the default setup fetches the public mirror [`unsloth/gemma-3-270m`](https://huggingface.co/unsloth/gemma-3-270m/tree/edcf1fe394ee1168e7c5538afd104cfb1f7947e6) (`268,098,176` BF16 parameters; tested SHA-256: `abb58eb73aece5163624090d5383c59cbcdb9e9539ec84cb864f74386c4b21d5`).
+
+To use an authorized local Hugging Face copy (`model.safetensors`, `tokenizer.json`, `config.json`), pass `--model`:
 
 ```powershell
-.\Aria.cmd "The capital of France is" --model "C:\caminho\para\gemma-3-270m"
+.\Aria.cmd "The capital of France is" --model "C:\path\to\gemma-3-270m"
 ```
 
-O uso dos pesos está sujeito aos [Termos do Gemma](https://ai.google.dev/gemma/terms).
+Model usage is subject to the [Gemma Terms of Use](https://ai.google.dev/gemma/terms).
 
 ---
 
-## Estrutura do repositório
+## Repository layout
 
 ```text
-├── engine.cpp            # Motor C++20 construído sobre a API pública da Duna
-├── aria.py               # CLI, sessão interativa e ponte com o executável C++
-├── pack.py               # Download e empacotamento dos pesos (BF16, Q8, Q4, mixed)
-├── shaders/              # 11 kernels GLSL -> SPIR-V (prefill, attention, mv, rope, norm, rerank...)
-├── tools/                # Compilador de shaders e scripts de benchmark/tuning (bench, sweep, tune)
-├── tests/                # Validação independente contra Transformers CPU (reference.py, evaluate.py)
-├── reports/              # Medições v0.1 e histórico de otimizações
-└── docs/art/             # Identidade visual e badges SVG
+├── engine.cpp            # C++20 inference runtime built on Duna's public API
+├── aria.py               # CLI, interactive session, and C++ process bridge
+├── pack.py               # Weight downloader and packer (BF16, Q8, Q4, mixed)
+├── shaders/              # 11 GLSL -> SPIR-V compute shaders (prefill, attention, mv, rope, norm, rerank...)
+├── tools/                # Shader compiler and benchmark/tuning utilities (bench, sweep, tune)
+├── tests/                # Independent validation against CPU Transformers (reference.py, evaluate.py)
+├── reports/              # v0.1 measurements and optimization history
+└── docs/art/             # Monolith SVG artwork and badges
 ```
 
 ---
 
-## Testes, benchmarks e compilação
+## Testing, benchmarks & building
 
-### Validação e benchmarks
+### Validation & benchmarks
 
-Para instalar PyTorch e Transformers (opcionais, usados apenas nos testes de referência) e rodar a bateria:
+Install optional test dependencies (PyTorch and Transformers, used solely for reference verification) and run the suite:
 
 ```powershell
 .\preparar.cmd --tests
@@ -134,20 +134,20 @@ Para instalar PyTorch e Transformers (opcionais, usados apenas nos testes de ref
 .\.venv\Scripts\python.exe tests\evaluate.py
 ```
 
-Para repetir apenas o benchmark dos cinco modos (129 tokens forçados mesmo após `EOS`, gerando `reports/aria-performance.csv`):
+To re-run only the 5-mode speed benchmark (129 forced tokens even past `EOS`, writing `reports/aria-performance.csv`):
 
 ```powershell
 .\benchmark-aria.cmd
 ```
 
-O teste de referência compara `262.144` logits por prompt, IDs gerados, prefixo coincidente, erro absoluto e similaridade de cosseno contra Transformers `4.55.4` em FP32 na CPU. O teste `bf16` falha se qualquer ID divergir ou se o erro absoluto máximo atingir `0,005`.
+The reference suite compares `262,144` logits per prompt, generated token IDs, matching prefix length, max absolute error, and cosine similarity against Transformers `4.55.4` in FP32 on CPU. The `bf16` check fails if any token diverges or if the max absolute error reaches `0.005`.
 
-### Compilação a partir do código-fonte
+### Building from source
 
-A compilação requer os cabeçalhos e a biblioteca estática `duna.lib` gerados pelo repositório **[Duna](https://github.com/MonolithGG/duna)** (organizados lado a lado ou com `include/` e `out/duna.lib` no diretório pai), Visual Studio 2022 C++ x64 e `glslangValidator.exe`:
+Building requires the headers and static library `duna.lib` produced by **[Duna](https://github.com/MonolithGG/duna)** (placed alongside this repo with `include/` and `out/duna.lib` in the parent directory), Visual Studio 2022 C++ x64 build tools, and `glslangValidator.exe`:
 
 ```powershell
 .\build.cmd
 ```
 
-O script compila os shaders em [`shaders/`](shaders/) via [`tools/shaders.py`](tools/shaders.py), gera `bin/aria.exe` vinculado a `duna.lib` e executa um benchmark rápido de fumaça se o ambiente e o modelo estiverem prontos.
+The script compiles the shaders in [`shaders/`](shaders/) via [`tools/shaders.py`](tools/shaders.py), links `bin/aria.exe` against `duna.lib`, and runs a quick smoke benchmark if the Python environment and model weights are present.
