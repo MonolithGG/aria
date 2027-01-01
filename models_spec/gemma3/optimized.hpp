@@ -1,5 +1,5 @@
 #pragma once
-#include "common.hpp"
+#include "../../engine/common.hpp"
 
 namespace aria {
 
@@ -70,7 +70,14 @@ public:
         check(capacity >= 1 && capacity <= 32768, "Invalid context");
         check(batch >= 1 && batch <= 32 && groups >= 1 && groups <= 32, "Invalid batch/split");
         {
-            auto data = load_file<float>(path, 650u << 20);
+            std::ifstream in(path, std::ios::binary | std::ios::ate);
+            auto size = in.tellg();
+            std::array<u32, 16> h{};
+            in.seekg(0);
+            in.read(reinterpret_cast<char*>(h.data()), sizeof(h));
+            check(in && h[7] >= 512 && h[7] <= (650u << 18) &&
+                  uint64_t(h[7])*4 + h[14] == uint64_t(size), "Invalid Gemma bank length");
+            auto data = load_slice(in, 0, h[7]);
             auto word = [&](size_t index) { return std::bit_cast<u32>(data.at(index)); };
             check(word(6) == 0x41495241 && word(7) == data.size(), "Invalid Aria Gemma3 weight file");
             bits = tableBits = word(0);

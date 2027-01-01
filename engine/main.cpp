@@ -1,6 +1,7 @@
+#include "banked.hpp"
 #include "common.hpp"
-#include "gemma3.hpp"
-#include "qwen3_5.hpp"
+#include "../models_spec/gemma3/optimized.hpp"
+#include "../models_spec/qwen3_5/optimized.hpp"
 #include <sstream>
 
 using namespace aria;
@@ -12,6 +13,8 @@ static std::unique_ptr<ModelEngine> create_engine(
     std::array<u32, 16> hdr{};
     in.read(reinterpret_cast<char*>(hdr.data()), sizeof(hdr));
     check(bool(in) && hdr[6] == 0x41495241, "Invalid Aria weight file");
+    if (hdr[12] == 2 && capacity <= 32768) return std::make_unique<BankedEngine>(path,chunk,refine,capacity);
+    check(hdr[12] == 0 || (hdr[12] == 1 && capacity <= hdr[13]), "Unsupported format or context");
     u32 arch = hdr[10];
     if (arch == 0) return std::make_unique<Gemma3Engine>(path, lanes, splits, chunk, refine, capacity);
     if (arch == 1) return std::make_unique<Qwen35Engine>(path, lanes, splits, chunk, refine, capacity);

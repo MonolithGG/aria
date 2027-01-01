@@ -1,8 +1,8 @@
 """Qwen3.5-2B BF16 safetensors -> 3-bank aligned GPU buffers (text backbone only)."""
 from pathlib import Path
-import hashlib, json, os
+import json, os
 import numpy as np
-from . import ROOT
+from .. import ROOT
 
 FAMILY = 'qwen3_5'
 ARCH_ID = 1
@@ -11,30 +11,12 @@ CAPACITY = 16384
 BOS_ID = None
 EOS_IDS = (248044, 248046)
 DEFAULT = ROOT / 'models/qwen3.5-2b'
-REPO_URL = 'https://huggingface.co/Qwen/Qwen3.5-2B/resolve/main/'
-FILES = [
-    'config.json',
-    'tokenizer.json',
-    'tokenizer_config.json',
-    'model.safetensors-00001-of-00001.safetensors',
-]
 
 def default_params(mode: str):
     # [IN_PROJ, OUT_PROJ, GATE_UP, DOWN, VOCAB, ATTN_SPLITS, BATCH]
     if mode == 'bf16':
         return [64, 64, 64, 64, 64, 4, 8]
     return [64, 64, 64, 64, 32, 4, 16]
-
-def download(path: Path = DEFAULT):
-    import urllib.request
-    path.mkdir(parents=True, exist_ok=True)
-    for name in FILES:
-        dst = path / name
-        if not dst.is_file():
-            tmp = dst.with_suffix('.download')
-            print(f'Downloading Qwen3.5-2B/{name}...', flush=True)
-            urllib.request.urlretrieve(REPO_URL + name, tmp)
-            tmp.replace(dst)
 
 def _find_safetensors(folder: Path) -> Path:
     for name in ['model.safetensors-00001-of-00001.safetensors', 'model.safetensors']:
@@ -46,7 +28,7 @@ def _find_safetensors(folder: Path) -> Path:
 def _expand_bf16(x: np.ndarray) -> np.ndarray:
     return (x.astype(np.uint32) << 16).view(np.float32)
 
-def pack(folder: Path = DEFAULT, mode: str = 'mixed', capacity: int = CAPACITY) -> Path:
+def pack(folder: Path, mode: str, capacity: int, out: Path) -> Path:
     folder = Path(folder)
     if not (1 <= capacity <= CAPACITY):
         raise ValueError(f'Context ({capacity}) must be between 1 and {CAPACITY} for Qwen3.5-2B.')
@@ -66,16 +48,6 @@ def pack(folder: Path = DEFAULT, mode: str = 'mixed', capacity: int = CAPACITY) 
         raise ValueError('Unsupported Qwen3.5 layer_types schedule')
 
     source = _find_safetensors(folder)
-    tag = hashlib.sha256(f'{source.resolve()}:{source.stat().st_mtime_ns}:{source.stat().st_size}:qwen35v2'.encode()).hexdigest()[:16]
-    if mode != 'bf16':
-        tag += 'r'
-    if capacity != CAPACITY:
-        tag += f'c{capacity}'
-    out = ROOT / 'cache' / f'{tag}-{mode}.aria'
-    if out.exists():
-        return out
-    out.parent.mkdir(exist_ok=True)
-
     raw = np.memmap(source, mode='r', dtype='u1')
     hdr_len = int.from_bytes(raw[:8], 'little')
     if hdr_len > 16 << 20:

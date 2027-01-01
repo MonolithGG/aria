@@ -16,9 +16,9 @@ if not exist build mkdir build
 cl /nologo /std:c++20 /EHsc /O2 /MD /W4 /utf-8 /I"%DUNA_ROOT%\include" /Fobuild\aria.obj engine\main.cpp "%DUNA_ROOT%\out\duna.lib" /Febin\aria.exe
 if errorlevel 1 exit /b 1
 if not exist .venv\Scripts\python.exe goto missing
-if not exist models\gemma-3-270m\model.safetensors goto missing
-.venv\Scripts\python.exe aria.py --mode mixed --bench 3 --tokens 65
+if not exist models\*.aria if not exist cache\*.aria goto missing
+.venv\Scripts\python.exe aria.py --smoke --bench 3 --tokens 65
 exit /b %errorlevel%
 :missing
-echo Benchmark pending. Run preparar.cmd to install dependencies and download models.
+echo Benchmark pending. Run preparar.cmd and pack a local model.
 exit /b 0

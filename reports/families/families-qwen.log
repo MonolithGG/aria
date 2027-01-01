@@ -1,0 +1,3 @@
+Qwen3.5-2B BF16 vs CPU FP32 | prompt=5 tok | top1 ref=11751 gpu=11751 match=True
+max_abs=0.000009 mean_abs=0.000001 cosine=1.00000000
+PASS Qwen3.5-2B numerical validation

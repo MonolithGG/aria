@@ -1,8 +1,8 @@
 """Gemma 3 270M BF16 safetensors -> aligned GPU buffers. No model code is executed."""
 from pathlib import Path
-import hashlib, json, os
+import json, os
 import numpy as np
-from . import ROOT
+from .. import ROOT
 
 FAMILY = 'gemma3'
 ARCH_ID = 0
@@ -11,35 +11,11 @@ CAPACITY = 32768
 BOS_ID = 2
 EOS_IDS = (1,)
 DEFAULT = ROOT / 'models/gemma-3-270m'
-REV = 'edcf1fe394ee1168e7c5538afd104cfb1f7947e6'
-FILES = {
-    'config.json': '7944b2cf8a011545b92c9158afef2cb681b076cace2e78eab350ec604a50ad82',
-    'model.safetensors': 'abb58eb73aece5163624090d5383c59cbcdb9e9539ec84cb864f74386c4b21d5',
-    'tokenizer.json': '4667f2089529e8e7657cfb6d1c19910ae71ff5f28aa7ab2ff2763330affad795',
-}
 
 def default_params(mode: str):
     return [32, 64, 32, 64, 32, 8, 16] if mode in ('bf16', 'q4') else [32, 64, 32, 64, 16, 8, 8]
 
-def sha(path: Path) -> str:
-    with path.open('rb') as f:
-        return hashlib.file_digest(f, 'sha256').hexdigest()
-
-def download(path: Path = DEFAULT):
-    import urllib.request
-    path.mkdir(parents=True, exist_ok=True)
-    for name, digest in FILES.items():
-        dst = path / name
-        if not dst.is_file():
-            tmp = dst.with_suffix('.download')
-            urllib.request.urlretrieve(f'https://huggingface.co/unsloth/gemma-3-270m/resolve/{REV}/{name}', tmp)
-            if sha(tmp) != digest:
-                raise ValueError(f'Hash mismatch: {name}')
-            tmp.replace(dst)
-        if sha(dst) != digest:
-            raise ValueError(f'Unexpected file: {dst}')
-
-def pack(folder: Path = DEFAULT, mode: str = 'bf16', capacity: int = CAPACITY) -> Path:
+def pack(folder: Path, mode: str, capacity: int, out: Path) -> Path:
     folder = Path(folder)
     if not (1 <= capacity <= CAPACITY):
         raise ValueError(f'Context ({capacity}) must be between 1 and {CAPACITY} for Gemma 3 270M.')
@@ -57,15 +33,6 @@ def pack(folder: Path = DEFAULT, mode: str = 'bf16', capacity: int = CAPACITY) -
     if cfg.get('layer_types', expected) != expected:
         raise ValueError('Unsupported layer schedule')
     source = folder / 'model.safetensors'
-    tag = hashlib.sha256(f'{source.resolve()}:{source.stat().st_mtime_ns}:{source.stat().st_size}:v3'.encode()).hexdigest()[:16]
-    if mode != 'bf16':
-        tag += 'r'
-    if capacity != CAPACITY:
-        tag += f'c{capacity}'
-    out = ROOT / 'cache' / f'{tag}-{mode}.aria'
-    if out.exists():
-        return out
-    out.parent.mkdir(exist_ok=True)
     raw = np.memmap(source, mode='r', dtype='u1')
     size = int.from_bytes(raw[:8], 'little')
     if size > 8 << 20:

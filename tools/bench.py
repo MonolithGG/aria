@@ -1,7 +1,8 @@
 import sys,csv,statistics,time,json
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from aria import Aria,ROOT,DEFAULT_ARGS
+from aria import Aria,ROOT
+from models_spec.gemma3 import default_params
 def run(grid,dest,iterations,count):
     prompt='The capital of France is'
     with (ROOT/'reports'/dest).open('w',newline='') as f:
@@ -17,6 +18,6 @@ def run(grid,dest,iterations,count):
                 w.writerow(row);f.flush()
                 print(mode,params,round(row[10],2),row[-1],flush=True)
 if __name__=='__main__':
-    grid=[(m,DEFAULT_ARGS) for m in ['bf16','q8','mixed','q4']]
+    grid=[(m,default_params(m)) for m in ['bf16','q8','mixed','q4']]
     grid+=[('q8',[l,l,l,l,v,16,4]) for l,v in [(64,64),(32,32),(16,16),(8,4)]]
     run(grid,'aria-initial.csv',3,25)

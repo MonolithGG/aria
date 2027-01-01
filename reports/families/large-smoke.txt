@@ -1,0 +1,2 @@
+models_spec.gemma3.family 4B synthetic Q4, 4096 context, PASS
+models_spec.qwen3_5.family 4B synthetic Q4, 4096 context, PASS

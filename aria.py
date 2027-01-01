@@ -1,32 +1,27 @@
 """Aria multi-model text frontend, persistent subprocess API, and OpenAI server CLI."""
 from pathlib import Path
 import argparse, os, random, subprocess, sys, json, statistics
-from tokenizers import Tokenizer
-from functools import lru_cache
-from models_spec import ROOT, DEFAULT, resolve_model, detect_family, get_spec
-from pack import pack
-
-@lru_cache(maxsize=4)
-def tokenizer_at(folder):
-    return Tokenizer.from_file(str(folder / 'tokenizer.json'))
+from models_spec import ROOT, get_spec
+from bundle import available, inspect, select
 
 class Aria:
-    def __init__(self, model=DEFAULT, mode='mixed', params=None, exe='bin/aria.exe', rerank=True,
+    def __init__(self, model=None, mode=None, params=None, exe='bin/aria.exe', rerank=True,
                  context=None, max_output_tokens=None, pack_file=None):
-        self.model = resolve_model(model)
-        self.family = detect_family(self.model)
+        item, folder = select(model, mode, context, pack_file)
+        self.model = item.path
+        self.family = item.family
         self.spec = get_spec(self.family)
-        self.context = self.spec.CAPACITY if context is None else int(context)
-        if not (1 <= self.context <= self.spec.CAPACITY):
-            raise ValueError(f'Context ({self.context}) must be between 1 and {self.spec.CAPACITY} for this model.')
+        self.vocab = item.vocab or self.spec.VOCAB
+        self.eos = (1,106) if item.variant and item.family=="gemma3" else self.spec.EOS_IDS
+        self.context = item.capacity if context is None else context
+        mode = item.mode
         self.max_output_tokens = None if max_output_tokens is None else int(max_output_tokens)
         if self.max_output_tokens is not None and self.max_output_tokens < 1:
             raise ValueError('Max output tokens must be at least 1.')
-        self.tokenizer = tokenizer_at(self.model)
+        self.tokenizer = item.tokenizer(folder)
         self.params = params or self.spec.default_params(mode)
         self.mode = mode
-        self.pack_file = None if pack_file is None else str(Path(pack_file).expanduser().resolve())
-        binary = self.pack_file or pack(self.model, mode, self.context)
+        self.pack_file = binary = str(item.path)
         self.rerank = bool(rerank) and mode in ('q8', 'mixed', 'q4')
         use_rerank = self.rerank
         self.p = subprocess.Popen(
@@ -58,7 +53,7 @@ class Aria:
         if count is None:
             count = self.max_output_tokens or 64
         ids = self.encode(prompt)
-        if not ids or any(x < 0 or x >= self.spec.VOCAB for x in ids) or not (1 <= count <= self.context + 1 - len(ids)):
+        if not ids or any(x < 0 or x >= self.vocab for x in ids) or not (1 <= count <= self.context + 1 - len(ids)):
             raise ValueError(f'Input IDs must be valid and fit within context ({self.context} tokens).')
         if any(c.isspace() for c in str(dump)):
             raise ValueError('Invalid dump path')
@@ -70,7 +65,7 @@ class Aria:
         self.p.stdin.write(f"{count} {int(stop)} {dump} " + ' '.join(map(str, ids)) + '\n')
         self.p.stdin.flush()
 
-        eos_ids = set(getattr(self.spec, 'EOS_IDS', ()))
+        eos_ids = set(self.eos)
         stops = [s for s in (stop_strings or []) if s]
         max_stop_len = max((len(s) for s in stops), default=0)
         tokens = []
@@ -163,14 +158,56 @@ class Aria:
     def __exit__(self, *args): self.close()
 
 def main():
-    parser = argparse.ArgumentParser(description='Aria | Multi-model GPU inference & OpenAI API server with Duna')
+    args = sys.argv[1:]
+    cmd = args[0] if args else ''
+    if cmd == 'profiles':
+        from models_spec.profiles import catalog
+        return catalog(args[1:])
+    if cmd == 'pack':
+        from pack import main as pack_main
+        del sys.argv[1]
+        return pack_main()
+    if cmd == 'info':
+        if len(args) != 2:
+            raise ValueError('Usage: Aria.cmd info FILE.aria')
+        print(inspect(args[1]))
+        return
+    if not args or cmd in ('list', '--smoke'):
+        items = list(available())
+        if not items:
+            print('No packs found. Run Aria.cmd pack FOLDER -q mixed or Aria.cmd run FILE.aria')
+            return
+        if cmd != '--smoke':
+            for i, item in enumerate(items, 1):
+                print(f'{i:2}  {item}')
+            if cmd == 'list':
+                return
+            choice = input('Select a pack (Enter to exit) > ').strip()
+            if not choice:
+                return
+            if not choice.isdigit() or not 1 <= int(choice) <= len(items):
+                raise ValueError('Invalid selection.')
+            args = ['-m', str(items[int(choice)-1].path)]
+        else:
+            args = ['-m', str(items[0].path), *args[1:]]
+    elif cmd in ('run','serve','bench') or cmd.lower().endswith('.aria'):
+        if cmd in ('run','serve','bench'):
+            args = args[1:]
+        if not args or args[0].startswith('-'):
+            raise ValueError(f'Usage: Aria.cmd {cmd} FILE.aria [options]')
+        args = ['-m', args[0], *args[1:]]
+        if cmd == 'serve':
+            args.append('--serve')
+        if cmd == 'bench' and '--bench' not in args:
+            args += ['--bench','5']
+    parser = argparse.ArgumentParser(prog='Aria.cmd', epilog='Commands: profiles, pack FOLDER, list, info FILE, run FILE, serve FILE, bench FILE', description='Aria | Multi-model GPU inference & OpenAI API server with Duna')
     parser.add_argument('prompt', nargs='?')
-    parser.add_argument('--model', default=str(DEFAULT), help='Model path or alias (gemma3, qwen3.5-2b)')
+    parser.add_argument('-m','--model', default=None, help='Model path or alias (gemma3, qwen3.5-2b)')
     parser.add_argument('--tokens', type=int, default=64)
     parser.add_argument('--max-output-tokens', type=int, default=None, help='Generation length (overrides --tokens; for --serve, the default when a request omits max_tokens)')
     parser.add_argument('--context', type=int, default=None, help='Context length in tokens (default: model maximum)')
     parser.add_argument('--pack-file', default=None, help='Use a ready .aria pack file instead of packing from safetensors (mode/context must match the pack)')
-    parser.add_argument('--mode', type=str.lower, choices=['bf16', 'q8', 'mixed', 'q4'], default='mixed')
+    parser.add_argument('--mode', type=str.lower, choices=['bf16', 'q8', 'mixed', 'q4'], default=None)
     parser.add_argument('--no-rerank', action='store_true', help='Disable BF16 rerank (default: on for q8/mixed/q4)')
     parser.add_argument('--bench', type=int, default=0, metavar='REPEATS')
     parser.add_argument('--params', type=int, nargs=7)
@@ -185,7 +222,7 @@ def main():
     parser.add_argument('--port', type=int, default=8000, help='Server listen port (default: 8000)')
     parser.add_argument('--api-key', default=None, help='Optional Bearer API key for --serve')
     parser.add_argument('--no-think', action='store_true', help='Disable <think> reasoning block by default in chat API (Qwen3.5)')
-    a = parser.parse_args()
+    a = parser.parse_args(args)
     out_tokens = a.max_output_tokens or a.tokens
     with Aria(a.model, a.mode, a.params, rerank=not a.no_rerank, context=a.context,
               max_output_tokens=a.max_output_tokens, pack_file=a.pack_file) as ai:
@@ -224,4 +261,7 @@ def main():
                 break
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError) as e:
+        sys.exit(f'Aria: {e}')

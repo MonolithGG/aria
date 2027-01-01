@@ -41,7 +41,7 @@ def detect_family(folder: Path) -> str:
         return 'gemma3'
     cfg = json.loads(cfg_path.read_text(encoding='utf8'))
     mt = str(cfg.get('model_type', '')).lower()
-    if mt in ('qwen3_5', 'qwen3_5_text'):
+    if mt in ('qwen3_5', 'qwen3_5_text','qwen3_5_moe','qwen3_5_moe_text'):
         return 'qwen3_5'
     if mt in ('gemma3', 'gemma3_text'):
         return 'gemma3'

@@ -11,27 +11,43 @@
 
 <p align="center">
   <strong>Multi-model LLM inference engine on AMD Polaris built exclusively on <a href="https://github.com/MonolithGG/duna">Duna</a>'s public API.</strong><br>
-  Supports <strong>Gemma 3 270M</strong> and <strong>Qwen3.5-2B</strong> (hybrid Gated DeltaNet + Full Attention) with GPU-resident state/KV cache, BF16 &amp; quantized decoding, and GPU-native sampling — no PyTorch, llama.cpp, or ROCm at inference time.
+  Text generation for <strong>Gemma 3</strong> and <strong>Qwen3.5</strong> (dense and MoE) with GPU-resident state/KV cache, BF16 &amp; quantized decoding, and GPU-native sampling — no PyTorch, llama.cpp, or ROCm at inference time.
 </p>
 
 ---
 
 ## Overview
 
-**Aria** is a standalone multi-model text-generation runtime built on top of the **[Duna](https://github.com/MonolithGG/duna)** compute library. A single C++20 binary ([`engine/main.cpp`](engine/main.cpp)) dispatches per-architecture engines using only Duna's public API to allocate VRAM buffers, load custom SPIR-V compute shaders ([`shaders/`](shaders/)), and chain the full forward pass + sampling on Vulkan. The Python driver ([`aria.py`](aria.py)) auto-detects the model family from `config.json` and handles weight packing, tokenization, and streaming output.
+**Aria** is a standalone multi-model text-generation runtime built on top of the **[Duna](https://github.com/MonolithGG/duna)** compute library. A single C++20 binary ([`engine/main.cpp`](engine/main.cpp)) dispatches per-architecture engines using only Duna's public API to allocate VRAM buffers, load custom SPIR-V compute shaders ([model families](models_spec/)), and chain the full forward pass + sampling on Vulkan. The Python driver ([`aria.py`](aria.py)) reads the architecture, precision, context limit and tokenizer from a local .aria file. The standalone packer handles conversion.
 
-### Supported architectures
+### Family support
 
-| Family | Model | Layers | Context (default/max) | VRAM (Q4 / Mixed / BF16) |
-| --- | --- | --- | ---: | --- |
-| `qwen3_5` | **Qwen3.5-2B** *(text backbone)* | 18× Gated DeltaNet + 6× Full Attention (GQA + output gate, partial RoPE) | `16,384` | `2.3 / 2.9 / 3.9 GiB` |
-| `gemma3` | **Gemma 3 270M** | 15× local sliding-window (512) + 3× global attention | `32,768` | `0.7 / 0.8 / 0.8 GiB` |
+| Family | Specialized, tested with local weights | Banked profiles, experimental |
+| --- | --- | --- |
+| [Gemma 3](models_spec/gemma3/) | 270M | 1B, 4B, 12B, 27B |
+| [Qwen3.5](models_spec/qwen3_5/) | 2B | 0.8B, 4B, 9B, 27B |
+| [Qwen3.5 MoE](models_spec/qwen3_5/family.py) | — | 35B-A3B, 122B-A10B, 397B-A17B |
 
-Context is passable with `--context <int>` (see flags below): smaller values pack a smaller RoPE table and allocate a smaller KV/state cache; VRAM figures above are at the default (maximum) context.
+Aria processes **text only**. The packer reads local BF16 checkpoints, including sharded safetensors. Vision, audio, MTP heads, FP8 checkpoints, GGUF, GPTQ, AWQ, Gemma 3n and hosted-only models are outside the supported format. Use a compatible tokenizer and chat template. Support for a shape does not guarantee identical generation across quantizations.
+
+~~~powershell
+.\Aria.cmd profiles -q q4 -c 4096
+.\Aria.cmd pack D:\Models\Qwen3.5-4B -q q4 -c 4096 -o qwen4.aria
+.\Aria.cmd info qwen4.aria
+.\Aria.cmd run qwen4.aria "The capital of France is" --greedy
+~~~
+
+**Memory planning.** The profiles command builds the same dispatch layout using shape-only views. Its VRAM estimates cover the v2 weight banks, scratch buffers and cache. Leave room for driver allocations and other processes. Specialized v1 files use a different layout. At 4,096 positions Q4, the 4B estimates are 3.67 GiB for Gemma and 3.69 GiB for Qwen. Qwen 9B needs at least 8.25 GiB. All experts must fit in VRAM even though each token activates only a subset. There is no CPU offload. The loader checks physical GPU capacity before uploading the banks.
+
+**Execution.** Existing optimized packs keep their original kernels. The [v2 packer](models_spec/shared/graph.py) resolves tensor shapes and encodes a reusable sequence of Duna dispatches. It splits large projections across 512 MiB banks. The [C++ executor](engine/banked.hpp) keeps the weights and state on one wave64 Vulkan device. Prefill chains groups of eight sequential positions. Decoding batches control readback. The quantized head rechecks one winner per 256 rows with BF16 weights by default. Q4 uses 64-column scales, Q8 uses per-row scales and mixed combines a Q8 body with a Q4 output head.
+
+**Context.** Pack v2 with -c to size the resident cache. Defaults are 8,192 tokens or 4,096 for 27B. The runtime can impose a smaller input limit on an existing v2 file, but only repacking changes the reserved storage. The current state buffer must fit in 2 GiB and within the driver storage-buffer limit. The CLI limits Gemma to 32,768 positions and Qwen to 16,384. The original Qwen 2B engine retains its multi-turn checkpoint cache. V2 starts each request with a fresh cache.
+
+[Validation scope and measured results](reports/families/README.md)
 
 ---
 
-## Performance & fidelity on RX 580 2048SP
+## Earlier specialized engine measurements on RX 580 2048SP
 
 Measured on **AMD Radeon RX 580 2048SP 8 GiB** (32 CUs, Vulkan driver `26.12.1`, `187.3 GB/s` effective VRAM bandwidth). Greedy 129-token benchmarks (median decode speed across the 128 tokens following the first, including batch readback and C++ IPC).
 
@@ -61,31 +77,41 @@ Measured on **AMD Radeon RX 580 2048SP 8 GiB** (32 CUs, Vulkan driver `26.12.1`,
 
 ## Quick start
 
-### 1. Set up environment
+### Run a single file
 
-On Windows x64 with `uv` or Python 3.12 installed:
+On Windows x64, run **preparar.cmd** once with uv or Python 3.12 installed. It installs Python dependencies only. Build the native runtime once if bin/aria.exe is absent. Model files are always local.
 
-```powershell
+~~~powershell
 .\preparar.cmd
-```
+.\Aria.cmd run "D:\Models\my-model.aria" "The capital of France is" --greedy
+.\Aria.cmd serve "D:\Models\my-model.aria" --port 8000
+.\Aria.cmd bench "D:\Models\my-model.aria" --tokens 129 --bench 7
+~~~
 
-To download Qwen3.5-2B weights (`Qwen/Qwen3.5-2B`, text backbone packed automatically without vision encoder):
+Drop a file on **Aria.cmd** to start interactive mode. Open the launcher without arguments to pick a file from models/ or cache/. Use **list** to print the catalog and **info FILE.aria** to inspect one pack without starting the GPU. A direct path works from any directory.
 
-```powershell
-.\.venv\Scripts\python.exe pack.py --model qwen3.5-2b download
-```
+### Convert local weights
 
-### 2. Generate text
+Use a local folder with config.json, tokenizer.json and BF16 safetensors. Keep all shards next to model.safetensors.index.json. The packer selects the profile by dimensions and layer schedule.
 
-Pass `--model` with an alias (`qwen3.5-2b`, `gemma3`) or a local Hugging Face folder path:
+~~~powershell
+.\Aria.cmd pack .\models\gemma-3-270m -q mixed -o gemma.aria
+.\Aria.cmd pack .\models\qwen3.5-2b -q q4 -c 4096 -o qwen.aria
+.\Aria.cmd qwen.aria "Write a haiku" --tokens 64
+~~~
 
-```powershell
-.\Aria.cmd --model qwen3.5-2b --mode mixed "Explain quantum computing in simple terms" --tokens 128
-.\Aria.cmd --model qwen3.5-2b --mode q4 "A história do Brasil" --tokens 256
-.\Aria.cmd --model gemma3 --mode mixed "The capital of France is" --tokens 64
-.\Aria.cmd --model gemma3 --mode bf16 "The capital of France is" --tokens 32 --greedy
-.\Aria.cmd --model gemma3 --mode mixed --context 4096 --max-output-tokens 128 "The capital of France is"
-```
+The packer also runs as **python pack.py**. Choose bf16, q8, mixed (default), or q4. Omitting -o writes to models/. Existing outputs require --force. Each portable file includes the tokenizer, so the original folder can stay on the conversion machine. The runtime never downloads weights or creates packs.
+
+### Migrate an old cache
+
+Legacy packs still work with the matching local tokenizer under models/gemma-3-270m or models/qwen3.5-2b. To make one portable without quantizing again, supply the original tokenizer. Keep enough free space for a second copy.
+
+~~~powershell
+.\Aria.cmd pack .\cache\old.aria --tokenizer .\original\tokenizer.json -o portable.aria
+.\Aria.cmd info portable.aria
+~~~
+
+In v1 the first 512 little-endian uint32 words describe the weights. Words 12–14 store format version, maximum context and tokenizer byte count. V2 adds a directory of weight banks and dispatch records. The final bytes contain tokenizer.json. Only the weight banks are uploaded to VRAM. Use trusted packs from the same model family and tokenizer revision.
 
 ### Sampling & decoding flags
 
@@ -98,9 +124,9 @@ Aria runs **O(1) GPU-resident repetition penalty** and **min-p Gumbel-Max sampli
 - `--seed <int>` — deterministic GPU RNG seed
 - `--greedy` — force exact `argmax` decoding (also default for `--bench`)
 - `--no-rerank` — disable BF16 rerank (default: on for `q8`/`mixed`/`q4`; `bf16` is unaffected)
-- `--context <int>` — context length in tokens (default: model maximum; smaller values pack a smaller KV cache/RoPE table)
+- `--context <int>` — context length in tokens (up to the packed maximum, smaller values reduce KV allocation)
 - `--max-output-tokens <int>` — default generation length (overrides `--tokens` for CLI/`--bench`; for `--serve` it is the default when a request omits `max_tokens`/`max_completion_tokens`/`max_output_tokens`)
-- `--pack-file <path.aria>` — load a ready-made `.aria` pack instead of packing from safetensors (`--mode` and `--context` must match the pack; smaller `--context` values also work)
+- `--pack-file <path.aria>` — alias for -m FILE.aria. Precision and context are inferred. Mismatched precision is rejected.
 
 ---
 
@@ -109,9 +135,9 @@ Aria runs **O(1) GPU-resident repetition penalty** and **min-p Gumbel-Max sampli
 Start a local OpenAI-compatible HTTP server (zero extra dependencies) with `--serve`:
 
 ```powershell
-.\Aria.cmd --model qwen3.5-2b --mode q4 --serve
-.\Aria.cmd --model qwen3.5-2b --mode mixed --serve --host 0.0.0.0 --port 8080 --no-think
-.\Aria.cmd --model gemma3 --mode mixed --serve --port 8000 --api-key my-secret
+.\Aria.cmd serve qwen.aria
+.\Aria.cmd serve qwen.aria --port 8080 --no-think
+.\Aria.cmd serve gemma.aria --port 8000 --api-key my-secret
 ```
 
 | Endpoint | Description |
@@ -131,7 +157,7 @@ curl http://127.0.0.1:8000/v1/chat/completions `
 
 ---
 
-## Engine architecture & optimizations
+## Specialized v1 engine optimizations
 
 - **Multi-bank VRAM weights**: large models (Qwen3.5-2B) are packed into 3 aligned banks (`embedBuf`, `layerBuf[0]`, `layerBuf[1]`), keeping every buffer under `1.5 GiB` so full BF16 (`3.51 GiB`) runs cleanly within Vulkan `maxStorageBufferRange` on 8 GiB cards.
 - **Fused Gated DeltaNet (`deltanet.glsl`)**: fuses causal depthwise `conv1d + SiLU`, `L2Norm`, 4×-unrolled Gated Delta recurrence (`1 MiB` FP32 state per linear layer), and `Qwen3_5RMSNormGated` into a single dispatch per layer — eliminating 18 dispatches and 18 full GPU barriers per token.
@@ -147,12 +173,13 @@ curl http://127.0.0.1:8000/v1/chat/completions `
 ```text
 ├── aria.py                  # Unified CLI, interactive session, and Python API
 ├── server.py                # OpenAI-compatible HTTP API server (/v1/chat/completions)
-├── pack.py                  # Unified model downloader/packer entry point
-├── models_spec/             # Model family registry & packers (gemma3.py, qwen3_5.py)
-├── engine/                  # Multi-model C++20 runtime (main.cpp, common.hpp, gemma3.hpp, qwen3_5.hpp)
-├── shaders/
-│   ├── gemma3/              # 120 Gemma 3 SPIR-V compute pipelines
-│   └── qwen3_5/             # 123 Qwen3.5-2B SPIR-V compute pipelines
+├── pack.py                  # Offline packer for local weights
+├── models_spec/
+│   ├── gemma3/              # Gemma profiles, packer, C++ fast path and shaders
+│   ├── qwen3_5/             # Dense and MoE profiles, packer, C++ fast path and shaders
+│   ├── shared/              # Bank layout, common kernels and dispatch compiler
+│   └── profiles.py          # Family selection and memory estimates
+├── engine/                  # Protocol, v1 dispatch and v2 banked executor
 ├── tools/                   # Shader compiler (shaders.py) and benchmark/tuning utilities
 ├── tests/                   # CPU FP32 reference validators (reference.py, evaluate.py, qwen3_5_validate.py)
 ├── reports/                 # Benchmark and validation logs
@@ -164,6 +191,8 @@ curl http://127.0.0.1:8000/v1/chat/completions `
 ## Testing & building from source
 
 ### Validation & benchmarks
+
+Prepare all four local Gemma packs before the full benchmark. CPU validation additionally needs original weights. Generate the Gemma reference first with tests/reference.py.
 
 ```powershell
 .\preparar.cmd --tests
@@ -180,4 +209,4 @@ Requires **[Duna](https://github.com/MonolithGG/duna)** (`include/` and `out/dun
 .\build.cmd
 ```
 
-Compiles all `243` SPIR-V pipelines (`120` gemma3 + `123` qwen3_5) via [`tools/shaders.py`](tools/shaders.py), links `bin/aria.exe` against `duna.lib`, and runs a quick smoke benchmark.
+Compiles 261 SPIR-V pipelines (120 Gemma, 123 Qwen, 18 shared) via [`tools/shaders.py`](tools/shaders.py), links `bin/aria.exe` against `duna.lib`, and runs a quick smoke benchmark when a pack is present.
