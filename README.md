@@ -100,6 +100,7 @@ Aria runs **O(1) GPU-resident repetition penalty** and **min-p Gumbel-Max sampli
 - `--no-rerank` — disable BF16 rerank (default: on for `q8`/`mixed`/`q4`; `bf16` is unaffected)
 - `--context <int>` — context length in tokens (default: model maximum; smaller values pack a smaller KV cache/RoPE table)
 - `--max-output-tokens <int>` — default generation length (overrides `--tokens` for CLI/`--bench`; for `--serve` it is the default when a request omits `max_tokens`/`max_completion_tokens`/`max_output_tokens`)
+- `--pack-file <path.aria>` — load a ready-made `.aria` pack instead of packing from safetensors (`--mode` and `--context` must match the pack; smaller `--context` values also work)
 
 ---
 

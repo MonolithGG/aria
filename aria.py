@@ -12,7 +12,7 @@ def tokenizer_at(folder):
 
 class Aria:
     def __init__(self, model=DEFAULT, mode='mixed', params=None, exe='bin/aria.exe', rerank=True,
-                 context=None, max_output_tokens=None):
+                 context=None, max_output_tokens=None, pack_file=None):
         self.model = resolve_model(model)
         self.family = detect_family(self.model)
         self.spec = get_spec(self.family)
@@ -25,7 +25,8 @@ class Aria:
         self.tokenizer = tokenizer_at(self.model)
         self.params = params or self.spec.default_params(mode)
         self.mode = mode
-        binary = pack(self.model, mode, self.context)
+        self.pack_file = None if pack_file is None else str(Path(pack_file).expanduser().resolve())
+        binary = self.pack_file or pack(self.model, mode, self.context)
         self.rerank = bool(rerank) and mode in ('q8', 'mixed', 'q4')
         use_rerank = self.rerank
         self.p = subprocess.Popen(
@@ -168,6 +169,7 @@ def main():
     parser.add_argument('--tokens', type=int, default=64)
     parser.add_argument('--max-output-tokens', type=int, default=None, help='Generation length (overrides --tokens; for --serve, the default when a request omits max_tokens)')
     parser.add_argument('--context', type=int, default=None, help='Context length in tokens (default: model maximum)')
+    parser.add_argument('--pack-file', default=None, help='Use a ready .aria pack file instead of packing from safetensors (mode/context must match the pack)')
     parser.add_argument('--mode', type=str.lower, choices=['bf16', 'q8', 'mixed', 'q4'], default='mixed')
     parser.add_argument('--no-rerank', action='store_true', help='Disable BF16 rerank (default: on for q8/mixed/q4)')
     parser.add_argument('--bench', type=int, default=0, metavar='REPEATS')
@@ -186,7 +188,7 @@ def main():
     a = parser.parse_args()
     out_tokens = a.max_output_tokens or a.tokens
     with Aria(a.model, a.mode, a.params, rerank=not a.no_rerank, context=a.context,
-              max_output_tokens=a.max_output_tokens) as ai:
+              max_output_tokens=a.max_output_tokens, pack_file=a.pack_file) as ai:
         print(f'Aria ({ai.family}) | {ai.device} | {ai.mode} | ctx={ai.context} | rerank={"on" if ai.rerank else "off"} | {ai.load_time:.2f} s to load', file=sys.stderr)
         if a.serve:
             from server import serve
