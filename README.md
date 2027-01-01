@@ -180,6 +180,36 @@ curl http://127.0.0.1:8000/v1/completions `
 
 ---
 
+## Web chat UI (The Dunas frontend + Aria server)
+
+The browser chat lives in the separate **[The Dunas](https://github.com/MonolithGG/the-dunas)** frontend (`src/chat/`, route `/chat`). The backend lives here in Aria: [`chat_server.py`](chat_server.py) serves the built The Dunas `dist/`, persists conversations and settings in a local **SQLite** database (`data/aria-chat.db`), lists and switches `.aria` packs by managing an Aria OpenAI API child process, and proxies streaming inference. No extra Python packages are required.
+
+~~~powershell
+# 1. Build the frontend once (in The Dunas checkout)
+bun install
+bun run build
+
+# 2. From the Aria checkout, start the web chat server
+python aria.py web --host 127.0.0.1 --port 8080 --aria-port 8010
+# or: python chat_server.py --web-dir "../The Dunas/dist" --model qwen3.5-2b-mixed-ctx8192.aria
+# open http://127.0.0.1:8080/chat
+~~~
+
+The server auto-detects `The Dunas/dist` in the usual sibling layout, or pass `--web-dir`. `--model` chooses the initial pack; the model picker in the UI switches between every pack found in `models/` (chat-capable packs use `/v1/chat/completions`; base packs use `/v1/completions` continuation mode). The same port also proxies the capability-aware OpenAI endpoints under `/v1/*`.
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /chat` | Built The Dunas chat SPA |
+| `GET /api/status`, `GET /api/models`, `POST /api/models/select` | Aria state, available `.aria` packs with capabilities, and live model switching |
+| `GET/POST/PATCH/DELETE /api/chats`, `.../messages` | SQLite chat history, rename, pin, delete, regenerate |
+| `GET/PUT /api/settings` | UI and generation settings persisted in SQLite |
+| `POST /api/infer/chat`, `POST /api/infer/completion` | Streaming proxy to the active Aria pack |
+| `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/completions` | Proxied OpenAI-compatible API for the active pack |
+
+For frontend development run `bun run dev` in The Dunas (Vite proxies `/api` to `127.0.0.1:8080`). The chat UI includes persistent chats, context monitor, model selector, settings (language PT-BR/EN, generation, context warning, data export/clear), streaming with timings, reasoning blocks, Markdown/code blocks, rename/pin/delete/regenerate and completion-only base model mode.
+
+---
+
 ## Banked v2 kernel optimizations
 
 - **Fused projections**: Q/K/V and Qwen in_proj in one multi-destination `split`; interleaved gate+up with SiLU/GELU epilogue in `up`; BF16 embedding + first RMSNorm in `embednorm`; residual add + RMSNorm in `norm`/`norm_chain`. Pascal adds fused routed-expert gate+up+SiLU (`moeup`), fused routed down+mix (`moedown`), fused recurrence reinjection + RMSNorm (`reinject`) and batched variants.
@@ -195,6 +225,7 @@ curl http://127.0.0.1:8000/v1/completions `
 ```text
 ├── aria.py                  # Unified CLI, interactive session, and Python API
 ├── server.py                # Capability-aware OpenAI-compatible API server (/v1/completions, chat only for chat packs)
+├── chat_server.py           # Web chat backend: SPA serving, SQLite chats, model switching, inference proxy
 ├── pack.py                  # Offline packer for local weights
 ├── models_spec/
 │   ├── gemma3/              # Gemma metadata and graph layer definition

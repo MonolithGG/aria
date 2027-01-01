@@ -174,6 +174,10 @@ class Aria:
 def main():
     args = sys.argv[1:]
     cmd = args[0] if args else ''
+    if cmd in ('web', 'chat'):
+        from chat_server import main as web_main
+        sys.argv = ['chat_server.py', *args[1:]]
+        return web_main()
     if cmd == 'profiles':
         from models_spec.profiles import catalog
         return catalog(args[1:])
@@ -214,7 +218,7 @@ def main():
             args.append('--serve')
         if cmd == 'bench' and '--bench' not in args:
             args += ['--bench','5']
-    parser = argparse.ArgumentParser(prog='python aria.py', epilog='Commands: profiles, pack FOLDER, list, info FILE, run FILE, serve FILE, bench FILE', description='Aria | Multi-model GPU inference & OpenAI API server with Duna')
+    parser = argparse.ArgumentParser(prog='python aria.py', epilog='Commands: profiles, pack FOLDER, list, info FILE, run FILE, serve FILE, web, bench FILE', description='Aria | Multi-model GPU inference & OpenAI API server with Duna')
     parser.add_argument('prompt', nargs='?')
     parser.add_argument('-m','--model', default=None, help='Model path or alias (gemma3, qwen3.5-2b, pascal-mini-base)')
     parser.add_argument('--tokens', type=int, default=64)

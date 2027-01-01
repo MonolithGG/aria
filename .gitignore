@@ -6,6 +6,7 @@
 /cache/
 /output/
 /reports/*.csv
+/data/
 __pycache__/
 *.user
 *.safetensors

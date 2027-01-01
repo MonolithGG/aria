@@ -343,6 +343,11 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                                         'completion_tokens': payload['count'],
                                         'total_tokens': payload['prompt'] + payload['count'],
                                     },
+                                    'timings': {
+                                        'first_token_ms': round(payload['first_ms'], 2),
+                                        'prompt_tps': round(payload['prompt_tps'], 2),
+                                        'decode_tps': round(payload['decode_tps'], 2),
+                                    },
                                 })
                     self._send_sse('[DONE]')
                 except BrokenPipeError:
@@ -416,6 +421,16 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                                 self._send_sse({
                                     'id': req_id, 'object': 'text_completion', 'created': ts, 'model': req_model,
                                     'choices': [{'index': 0, 'text': '', 'finish_reason': payload['finish_reason']}],
+                                    'usage': {
+                                        'prompt_tokens': payload['prompt'],
+                                        'completion_tokens': payload['count'],
+                                        'total_tokens': payload['prompt'] + payload['count'],
+                                    },
+                                    'timings': {
+                                        'first_token_ms': round(payload['first_ms'], 2),
+                                        'prompt_tps': round(payload['prompt_tps'], 2),
+                                        'decode_tps': round(payload['decode_tps'], 2),
+                                    },
                                 })
                     self._send_sse('[DONE]')
                 except BrokenPipeError:
