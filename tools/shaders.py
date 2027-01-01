@@ -27,11 +27,14 @@ def build_family(family: str, targets):
 
     def compile_one(entry):
         name, shader, defs = entry
-        code = '#version 450\n' + common + '\n'
-        code += ''.join(f'#define {k} {v}\n' for k, v in defs.items())
-        if 'BITS' in defs:
-            code += weights + '\n'
-        code += (src / (shader + '.glsl')).read_text()
+        if defs.get('RAW'):
+            code = (src / (shader + '.glsl')).read_text()
+        else:
+            code = '#version 450\n' + common + '\n'
+            code += ''.join(f'#define {k} {v}\n' for k, v in defs.items())
+            if 'BITS' in defs:
+                code += weights + '\n'
+            code += (src / (shader + '.glsl')).read_text()
         inp = gen / (name + '.comp')
         out = dst / (name + '.spv')
         if inp.exists() and out.exists() and inp.read_text() == code:
@@ -59,7 +62,7 @@ for bits in [16, 8, 4]:
 
 # Qwen3.5-2B targets
 qwen_targets = [(s, s, {}) for s in ['norm', 'conv1d', 'deltanet', 'rope', 'attention', 'merge', 'max', 'advance']]
-qwen_targets += [('final', 'max', {'FINAL': 1}), ('rerank', 'rerank', {'BITS': 16})]
+qwen_targets += [('final', 'max', {'FINAL': 1}), ('rerank', 'rerank', {'BITS': 16}), ('copy_state', 'copy_state', {'RAW': 1})]
 for bits in [16, 8, 4]:
     if bits == 16:
         qwen_targets.append((f'embed{bits}', 'norm', dict(BITS=bits, EMBED=1)))

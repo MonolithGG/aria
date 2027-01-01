@@ -25,7 +25,10 @@ def format_chat(family: str, messages: list, enable_thinking: bool = True) -> tu
             text = _extract_text(msg.get('content', ''))
             if role not in ('system', 'user', 'assistant'):
                 role = 'user'
-            out.append(f'<|im_start|>{role}\n{text}<|im_end|>\n')
+            if role == 'assistant' and not enable_thinking and '<think>' not in text:
+                out.append(f'<|im_start|>assistant\n<think>\n\n</think>\n\n{text}<|im_end|>\n')
+            else:
+                out.append(f'<|im_start|>{role}\n{text}<|im_end|>\n')
         if enable_thinking:
             out.append('<|im_start|>assistant\n')
         else:

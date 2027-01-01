@@ -7,16 +7,18 @@ class Qwen35Engine final : public ModelEngine {
     static constexpr u32 capacity = 16384, prefix = 16, step = 89152, logits = 8 * step, vocab = 248320;
     static constexpr u32 cacheBase = 970752;
     static constexpr u32 linearCacheWords = 18432 + 16 * 128 * 128; // conv_state + S[16,128,128] = 280576
+    static constexpr u32 linearTotalWords = 18 * linearCacheWords;  // 5,050,368 floats (~19.27 MiB)
     static constexpr u32 fullCacheWords = capacity * 1024;          // 2 KV heads * 256 * 2 * capacity
     static constexpr u32 eosImEnd = 248044, eosEndOfText = 248046;
 
     Device gpu;
-    Buffer embedBuf, layerBuf[2], state, control;
+    Buffer embedBuf, layerBuf[2], state, ckptBuf, control;
     std::vector<float> io;
+    std::vector<u32> ckptTokens;
     std::unordered_map<std::string, std::vector<u32>> shaders;
     u32 bits = 0, tableBits = 0, groups = 0, batch = 0;
     std::array<u32, 5> width{};
-    Plan prefill, decode, preBatch, decBatch;
+    Plan prefill, decode, preBatch, decBatch, saveState, loadState;
     bool rerank = false;
     SamplingConfig sampling{};
 
@@ -42,34 +44,35 @@ class Qwen35Engine final : public ModelEngine {
     std::vector<Plan> makeBody(u32 y) {
         std::vector<Plan> body;
         body.push_back(kernel(embedBuf, "embed16", 1, 0, 0, 0, y));
-        u32 cache = cacheBase;
+        u32 linCache = cacheBase;
+        u32 fullCache = cacheBase + linearTotalWords;
         for (u32 layer = 0; layer < 24; layer++) {
             Buffer& bank = (layer < 12) ? layerBuf[0] : layerBuf[1];
             u32 local = layer % 12;
             bool isFull = (layer % 4 == 3);
             if (!isFull) {
                 body.push_back(projection(bank, 0, 8256, local, y > 1));
-                body.push_back(kernel(bank, "deltanet", 16, local, cache, y, 1));
+                body.push_back(kernel(bank, "deltanet", 16, local, linCache, y, 1));
                 body.push_back(projection(bank, 1, 2048, local, y > 1));
                 body.push_back(kernel(bank, "norm", 1, local, 0, 1, y));
                 body.push_back(projection(bank, 2, 6144, local, y > 1));
                 body.push_back(projection(bank, 3, 2048, local, y > 1));
                 body.push_back(kernel(bank, "norm", 1, local, 0, 2, y));
-                cache += linearCacheWords;
+                linCache += linearCacheWords;
             } else {
                 body.push_back(projection(bank, 0, 5120, local, y > 1));
-                body.push_back(kernel(bank, "rope", 10, local, cache, 0, y));
-                body.push_back(kernel(bank, "attention", 8 * groups, local, cache, groups, y));
-                body.push_back(kernel(bank, "merge", 8, local, cache, groups, y));
+                body.push_back(kernel(bank, "rope", 10, local, fullCache, 0, y));
+                body.push_back(kernel(bank, "attention", 8 * groups, local, fullCache, groups, y));
+                body.push_back(kernel(bank, "merge", 8, local, fullCache, groups, y));
                 body.push_back(projection(bank, 1, 2048, local, y > 1));
                 body.push_back(kernel(bank, "norm", 1, local, 0, 1, y));
                 body.push_back(projection(bank, 2, 6144, local, y > 1));
                 body.push_back(projection(bank, 3, 2048, local, y > 1));
                 body.push_back(kernel(bank, "norm", 1, local, 0, 2, y));
-                cache += fullCacheWords;
+                fullCache += fullCacheWords;
             }
         }
-        check(cache == state.size(), "Qwen3.5 KV/state mismatch");
+        check(linCache == cacheBase + linearTotalWords && fullCache == state.size(), "Qwen3.5 KV/state mismatch");
         body.push_back(kernel(embedBuf, "advance", 1, 0, 0, y, 1));
         return body;
     }
@@ -85,6 +88,11 @@ class Qwen35Engine final : public ModelEngine {
         if (batch > 1) {
             decBatch = gpu.sequence(std::vector<Plan>(batch, decode));
         }
+        u32 baseVec4 = cacheBase / 4;
+        u32 countVec4 = linearTotalWords / 4;
+        u32 gx = (countVec4 + 63) / 64;
+        saveState = kernel(ckptBuf, "copy_state", gx, baseVec4, countVec4, 0, 1);
+        loadState = kernel(ckptBuf, "copy_state", gx, baseVec4, countVec4, 1, 1);
     }
 
 public:
@@ -114,8 +122,9 @@ public:
                 dsts[b]->write(data);
             }
         }
-        u32 totalState = cacheBase + 18 * linearCacheWords + 6 * fullCacheWords;
+        u32 totalState = cacheBase + linearTotalWords + 6 * fullCacheWords;
         state = gpu.allocate(totalState);
+        ckptBuf = gpu.allocate(linearTotalWords);
         control = gpu.allocate(u32(io.size()));
         build();
     }
@@ -126,7 +135,15 @@ public:
     void generate(std::span<const u32> prompt, u32 count, bool stop, const std::string& dump) override {
         u32 len = u32(prompt.size());
         check(len > 0 && len <= capacity && count && count <= capacity - len + 1, "Prompt + generated tokens exceed context");
-        io[0] = 0;
+
+        // Reuse VRAM KV cache + DeltaNet recurrent state when new prompt extends the saved prefix.
+        u32 startPos = 0;
+        if (!ckptTokens.empty() && len > ckptTokens.size() &&
+            std::equal(ckptTokens.begin(), ckptTokens.end(), prompt.begin())) {
+            startPos = u32(ckptTokens.size());
+        }
+
+        io[0] = std::bit_cast<float>(startPos);
         io[1] = sampling.repPenalty;
         io[2] = std::bit_cast<float>(sampling.repWindow);
         io[3] = sampling.temperature;
@@ -137,8 +154,9 @@ public:
             io[prefix + i] = std::bit_cast<float>(prompt[i]);
         }
         auto start = Clock::now();
+        if (startPos > 0) loadState.run();
         control.write(io);
-        u32 left = len - 1;
+        u32 left = (len - 1) - startPos;
         while (left) {
             if (left >= 8) { preBatch.run(); left -= 8; }
             else { prefill.run(); --left; }
@@ -165,20 +183,39 @@ public:
             }
             std::cout << std::endl;
         };
+        auto saveCheckpoint = [&](u32 totalToks) {
+            saveState.run();
+            ckptTokens.resize(totalToks);
+            for (u32 i = 0; i < totalToks; i++) ckptTokens[i] = std::bit_cast<u32>(io[prefix + i]);
+        };
         output(0, 1);
         auto begin = Clock::now();
+        bool overshot = false;
         while (made < count && !(stop && is_eos(token(made - 1)))) {
             u32 n = (batch > 1 && count - made >= batch) ? batch : 1;
-            if (n > 1) decBatch.run();
-            else decode.run();
+            if (n > 1) {
+                saveCheckpoint(len + made - 1);
+                decBatch.run();
+            } else {
+                decode.run();
+            }
             control.read(io);
             check(std::bit_cast<u32>(io[0]) == len + made + n - 1, "Decode cursor mismatch");
             u32 until = made + n;
-            if (stop) for (u32 j = made; j < until; j++) if (is_eos(token(j))) { until = j + 1; break; }
+            if (stop) {
+                for (u32 j = made; j < until; j++) {
+                    if (is_eos(token(j))) {
+                        if (j + 1 < until) overshot = true;
+                        until = j + 1;
+                        break;
+                    }
+                }
+            }
             output(made, until);
             made = until;
         }
         double duration = seconds(begin);
+        if (!overshot) saveCheckpoint(len + made - 1);
         std::cout << "DONE " << len << " " << made << " " << first << " " << duration << std::endl;
     }
 };
