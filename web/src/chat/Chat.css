@@ -100,9 +100,6 @@
 .chat-shell ::-webkit-scrollbar-corner {
   background: transparent;
 }
-.chat-messages {
-  scrollbar-gutter: stable both-edges;
-}
 
 .chat-shell select {
   height: 32px;
@@ -1227,7 +1224,7 @@
   position: relative;
   flex: none;
   width: 100%;
-  max-width: 956px;
+  max-width: 900px;
   margin: 0 auto;
   padding: 4px 28px 20px;
   background: linear-gradient(180deg, #05050500, #050505 40%);
@@ -1835,7 +1832,7 @@
     padding: 18px 16px 16px;
   }
   .chat-composer-wrap {
-    padding: 4px 12px 12px;
+    padding: 4px 16px 12px;
   }
   .chat-empty-content {
     width: calc(100% - 32px);
