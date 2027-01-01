@@ -1,0 +1,40 @@
+bf16 0 6 12 12 LInf 2.3e-05 cos 1.0
+bf16 1 9 12 12 LInf 1.5e-05 cos 1.0
+bf16 2 7 12 12 LInf 2.7e-05 cos 1.0
+bf16 3 18 12 12 LInf 1.9e-05 cos 1.0
+bf16 4 552 3 3 LInf 4.4e-05 cos 1.0
+q8 0 6 12 12 LInf 0.623053 cos 0.99981
+q8 1 9 2 12 LInf 0.670162 cos 0.999793
+q8 2 7 0 12 LInf 0.710127 cos 0.999944
+q8 3 18 12 12 LInf 0.95242 cos 0.999704
+q8 4 552 3 3 LInf 2.0305 cos 0.999378
+mixed 0 6 12 12 LInf 5.476309 cos 0.993542
+mixed 1 9 11 12 LInf 5.367773 cos 0.989673
+mixed 2 7 8 12 LInf 8.20433 cos 0.994476
+mixed 3 18 12 12 LInf 6.175366 cos 0.991747
+mixed 4 552 3 3 LInf 9.065133 cos 0.986967
+fast 0 6 1 12 LInf 5.476309 cos 0.993542
+fast 1 9 1 12 LInf 5.367773 cos 0.989673
+fast 2 7 0 12 LInf 8.20433 cos 0.994476
+fast 3 18 1 12 LInf 6.175366 cos 0.991747
+fast 4 552 0 3 LInf 9.065133 cos 0.986967
+q4 0 6 0 12 LInf 9.824935 cos 0.956402
+q4 1 9 3 12 LInf 9.684342 cos 0.954218
+q4 2 7 1 12 LInf 10.162663 cos 0.991103
+q4 3 18 1 12 LInf 8.984252 cos 0.970458
+q4 4 552 0 3 LInf 20.14309 cos 0.942813
+bf16 6 first 14.64 decode 256.49 total 250.96
+bf16 7 first 16.58 decode 252.83 total 246.34
+bf16 122 first 66.42 decode 241.27 total 215.89
+q8 6 first 10.79 decode 381.16 total 371.69
+q8 7 first 12.43 decode 379.76 total 368.53
+q8 122 first 62.51 decode 340.29 total 294.41
+mixed 6 first 11.02 decode 394.78 total 384.43
+mixed 7 first 12.72 decode 399.36 total 384.65
+mixed 122 first 63.46 decode 371.48 total 316.89
+fast 6 first 11.25 decode 413.58 total 402.18
+fast 7 first 12.52 decode 421.91 total 407.75
+fast 122 first 61.57 decode 388.99 total 329.62
+q4 6 first 10.34 decode 442.74 total 430.53
+q4 7 first 11.82 decode 442.49 total 427.77
+q4 122 first 58.04 decode 407.23 total 346.98

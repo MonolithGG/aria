@@ -1,0 +1,12 @@
+/.venv/
+/models/
+/build/
+/out/
+/bin/
+/cache/
+/output/
+/reports/*.csv
+__pycache__/
+*.user
+*.safetensors
+*.aria
