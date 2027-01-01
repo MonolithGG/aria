@@ -11,17 +11,25 @@ def tokenizer_at(folder):
     return Tokenizer.from_file(str(folder / 'tokenizer.json'))
 
 class Aria:
-    def __init__(self, model=DEFAULT, mode='mixed', params=None, exe='bin/aria.exe'):
+    def __init__(self, model=DEFAULT, mode='mixed', params=None, exe='bin/aria.exe', rerank=True,
+                 context=None, max_output_tokens=None):
         self.model = resolve_model(model)
         self.family = detect_family(self.model)
         self.spec = get_spec(self.family)
+        self.context = self.spec.CAPACITY if context is None else int(context)
+        if not (1 <= self.context <= self.spec.CAPACITY):
+            raise ValueError(f'Context ({self.context}) must be between 1 and {self.spec.CAPACITY} for this model.')
+        self.max_output_tokens = None if max_output_tokens is None else int(max_output_tokens)
+        if self.max_output_tokens is not None and self.max_output_tokens < 1:
+            raise ValueError('Max output tokens must be at least 1.')
         self.tokenizer = tokenizer_at(self.model)
         self.params = params or self.spec.default_params(mode)
         self.mode = mode
-        binary = pack(self.model, 'mixed' if mode == 'fast' else mode)
-        use_rerank = (mode == 'mixed') or (mode == 'q4' and self.family == 'qwen3_5')
+        binary = pack(self.model, mode, self.context)
+        self.rerank = bool(rerank) and mode in ('q8', 'mixed', 'q4')
+        use_rerank = self.rerank
         self.p = subprocess.Popen(
-            [ROOT / exe, binary, *map(str, self.params), str(int(use_rerank))],
+            [ROOT / exe, binary, *map(str, self.params), str(int(use_rerank)), str(self.context)],
             cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True, encoding='utf8', bufsize=1,
         )
@@ -44,11 +52,13 @@ class Aria:
             ids = [bos] + ids
         return ids
 
-    def stream_generate(self, prompt, count, stop=True, dump='-', rep_penalty=1.0,
+    def stream_generate(self, prompt, count=None, stop=True, dump='-', rep_penalty=1.0,
                         rep_window=64, temperature=0.0, min_p=0.05, seed=None, stop_strings=None):
+        if count is None:
+            count = self.max_output_tokens or 64
         ids = self.encode(prompt)
-        if not ids or any(x < 0 or x >= self.spec.VOCAB for x in ids) or not (1 <= count <= self.spec.CAPACITY + 1 - len(ids)):
-            raise ValueError(f'Input IDs must be valid and fit within context ({self.spec.CAPACITY} tokens).')
+        if not ids or any(x < 0 or x >= self.spec.VOCAB for x in ids) or not (1 <= count <= self.context + 1 - len(ids)):
+            raise ValueError(f'Input IDs must be valid and fit within context ({self.context} tokens).')
         if any(c.isspace() for c in str(dump)):
             raise ValueError('Invalid dump path')
         if seed is None:
@@ -125,7 +135,7 @@ class Aria:
             else:
                 raise RuntimeError('Invalid engine response')
 
-    def generate(self, prompt, count, stop=True, dump='-', stream=False,
+    def generate(self, prompt, count=None, stop=True, dump='-', stream=False,
                  rep_penalty=1.0, rep_window=64, temperature=0.0, min_p=0.05, seed=None, stop_strings=None):
         result = None
         for kind, payload in self.stream_generate(
@@ -156,7 +166,10 @@ def main():
     parser.add_argument('prompt', nargs='?')
     parser.add_argument('--model', default=str(DEFAULT), help='Model path or alias (gemma3, qwen3.5-2b)')
     parser.add_argument('--tokens', type=int, default=64)
-    parser.add_argument('--mode', type=str.lower, choices=['bf16', 'q8', 'mixed', 'fast', 'q4'], default='mixed')
+    parser.add_argument('--max-output-tokens', type=int, default=None, help='Generation length (overrides --tokens; for --serve, the default when a request omits max_tokens)')
+    parser.add_argument('--context', type=int, default=None, help='Context length in tokens (default: model maximum)')
+    parser.add_argument('--mode', type=str.lower, choices=['bf16', 'q8', 'mixed', 'q4'], default='mixed')
+    parser.add_argument('--no-rerank', action='store_true', help='Disable BF16 rerank (default: on for q8/mixed/q4)')
     parser.add_argument('--bench', type=int, default=0, metavar='REPEATS')
     parser.add_argument('--params', type=int, nargs=7)
     parser.add_argument('--temp', type=float, default=None, help='Sampling temperature (default: 0.7; 0 = greedy)')
@@ -171,14 +184,17 @@ def main():
     parser.add_argument('--api-key', default=None, help='Optional Bearer API key for --serve')
     parser.add_argument('--no-think', action='store_true', help='Disable <think> reasoning block by default in chat API (Qwen3.5)')
     a = parser.parse_args()
-    with Aria(a.model, a.mode, a.params) as ai:
-        print(f'Aria ({ai.family}) | {ai.device} | {ai.mode} | {ai.load_time:.2f} s to load', file=sys.stderr)
+    out_tokens = a.max_output_tokens or a.tokens
+    with Aria(a.model, a.mode, a.params, rerank=not a.no_rerank, context=a.context,
+              max_output_tokens=a.max_output_tokens) as ai:
+        print(f'Aria ({ai.family}) | {ai.device} | {ai.mode} | ctx={ai.context} | rerank={"on" if ai.rerank else "off"} | {ai.load_time:.2f} s to load', file=sys.stderr)
         if a.serve:
             from server import serve
             temp = 0.0 if a.greedy else (0.7 if a.temp is None else a.temp)
             rep = 1.0 if a.greedy else (1.15 if a.rep_penalty is None else a.rep_penalty)
             serve(ai, host=a.host, port=a.port, api_key=a.api_key,
-                  default_thinking=not a.no_think, default_temp=temp, default_rep=rep, default_min_p=a.min_p)
+                  default_thinking=not a.no_think, default_temp=temp, default_rep=rep, default_min_p=a.min_p,
+                  default_max_tokens=a.max_output_tokens)
             return
         if a.bench:
             prompt = a.prompt or 'The capital of France is'
@@ -186,7 +202,7 @@ def main():
             rep = 1.0 if (a.greedy or a.rep_penalty is None) else a.rep_penalty
             kw = dict(rep_penalty=rep, rep_window=a.rep_window, temperature=temp, min_p=a.min_p, seed=a.seed or 1)
             ai.generate(prompt, 9, stop=False, **kw)
-            rows = [ai.generate(prompt, a.tokens, stop=False, **kw) for _ in range(a.bench)]
+            rows = [ai.generate(prompt, out_tokens, stop=False, **kw) for _ in range(a.bench)]
             print(json.dumps({k: statistics.median(r[k] for r in rows) for k in ['first_ms', 'prompt_tps', 'decode_tps']}))
             return
         temp = 0.0 if a.greedy else (0.7 if a.temp is None else a.temp)
@@ -199,7 +215,7 @@ def main():
             if not prompt:
                 break
             print(prompt, end='', flush=True)
-            r = ai.generate(prompt, a.tokens, stream=True, rep_penalty=rep, rep_window=a.rep_window,
+            r = ai.generate(prompt, out_tokens, stream=True, rep_penalty=rep, rep_window=a.rep_window,
                             temperature=temp, min_p=a.min_p, seed=a.seed)
             print(f"{r['count']} tokens | first {r['first_ms']:.2f} ms | {r['decode_tps']:.2f} tokens/s", file=sys.stderr)
             if a.prompt is not None:

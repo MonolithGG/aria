@@ -7,10 +7,11 @@ def download(folder=DEFAULT):
     family = detect_family(path)
     return get_spec(family).download(path)
 
-def pack(folder=DEFAULT, mode='bf16') -> Path:
+def pack(folder=DEFAULT, mode='bf16', capacity=None) -> Path:
     path = resolve_model(folder)
     family = detect_family(path)
-    return get_spec(family).pack(path, mode)
+    spec = get_spec(family)
+    return spec.pack(path, mode, spec.CAPACITY if capacity is None else capacity)
 
 if __name__ == '__main__':
     import sys

@@ -7,7 +7,7 @@ import numpy as np
 os.chdir(ROOT)
 (ROOT/'reports').mkdir(exist_ok=True)
 folder=ROOT/'output'
-MODES=['bf16','q8','mixed','fast','q4']
+MODES=['bf16','q8','mixed','q4']
 def report(name):
     return 'reports/aria-'+name+'.csv'
 def validate():

@@ -39,8 +39,10 @@ def download(path: Path = DEFAULT):
         if sha(dst) != digest:
             raise ValueError(f'Unexpected file: {dst}')
 
-def pack(folder: Path = DEFAULT, mode: str = 'bf16') -> Path:
+def pack(folder: Path = DEFAULT, mode: str = 'bf16', capacity: int = CAPACITY) -> Path:
     folder = Path(folder)
+    if not (1 <= capacity <= CAPACITY):
+        raise ValueError(f'Context ({capacity}) must be between 1 and {CAPACITY} for Gemma 3 270M.')
     cfg = json.loads((folder / 'config.json').read_text(encoding='utf8'))
     for key, want in dict(
         hidden_size=640, num_attention_heads=4, num_key_value_heads=1,
@@ -55,9 +57,11 @@ def pack(folder: Path = DEFAULT, mode: str = 'bf16') -> Path:
     if cfg.get('layer_types', expected) != expected:
         raise ValueError('Unsupported layer schedule')
     source = folder / 'model.safetensors'
-    tag = hashlib.sha256(f'{source.resolve()}:{source.stat().st_mtime_ns}:{source.stat().st_size}:v2'.encode()).hexdigest()[:16]
-    if mode == 'mixed':
+    tag = hashlib.sha256(f'{source.resolve()}:{source.stat().st_mtime_ns}:{source.stat().st_size}:v3'.encode()).hexdigest()[:16]
+    if mode != 'bf16':
         tag += 'r'
+    if capacity != CAPACITY:
+        tag += f'c{capacity}'
     out = ROOT / 'cache' / f'{tag}-{mode}.aria'
     if out.exists():
         return out
@@ -120,12 +124,11 @@ def pack(folder: Path = DEFAULT, mode: str = 'bf16') -> Path:
             channels = np.sqrt(np.mean(expand(embed[::16]) ** 2, axis=0)).clip(min=1.e-8)
             matrix(1, embed, 4 if bits == 12 else bits, channels)
             final_norm *= channels
-            if bits == 12:
-                header[9] = store(1 / channels)
+            header[9] = store(1 / channels)
         header[3] = store(final_norm)
         for i, theta in enumerate([1.e4, 1.e6]):
             inv = 1 / (np.float32(theta) ** (np.arange(128, dtype='f4') / 128))
-            angle = np.arange(32768, dtype='f4')[:, None] * inv
+            angle = np.arange(capacity, dtype='f4')[:, None] * inv
             header[4 + i] = store(np.stack([np.cos(angle), np.sin(angle)], axis=1))
         for layer in range(18):
             base = 32 + 16 * layer

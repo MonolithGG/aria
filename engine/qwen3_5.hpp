@@ -4,15 +4,16 @@
 namespace aria {
 
 class Qwen35Engine final : public ModelEngine {
-    static constexpr u32 capacity = 16384, prefix = 16, step = 89152, logits = 8 * step, vocab = 248320;
+    static constexpr u32 prefix = 16, step = 89152, logits = 8 * step, vocab = 248320;
     static constexpr u32 cacheBase = 970752;
     static constexpr u32 linearCacheWords = 18432 + 16 * 128 * 128; // conv_state + S[16,128,128] = 280576
     static constexpr u32 linearTotalWords = 18 * linearCacheWords;  // 5,050,368 floats (~19.27 MiB)
-    static constexpr u32 fullCacheWords = capacity * 1024;          // 2 KV heads * 256 * 2 * capacity
     static constexpr u32 eosImEnd = 248044, eosEndOfText = 248046;
 
     Device gpu;
     Buffer embedBuf, layerBuf[2], state, ckptBuf, control;
+    const u32 capacity;
+    const u32 fullCacheWords; // 2 KV heads * 256 * 2 * capacity
     std::vector<float> io;
     std::vector<u32> ckptTokens;
     std::unordered_map<std::string, std::vector<u32>> shaders;
@@ -96,9 +97,10 @@ class Qwen35Engine final : public ModelEngine {
     }
 
 public:
-    Qwen35Engine(const std::string& path, std::array<u32, 5> lanes, u32 splits, u32 chunk, bool refine)
-        : io(capacity + prefix + 1), groups(splits), batch(chunk), width(lanes) {
+    Qwen35Engine(const std::string& path, std::array<u32, 5> lanes, u32 splits, u32 chunk, bool refine, u32 cap)
+        : capacity(cap), fullCacheWords(cap * 1024), io(capacity + prefix + 1), groups(splits), batch(chunk), width(lanes) {
         check(gpu.info().wave == 64, "This build requires wave64.");
+        check(capacity >= 1 && capacity <= 16384, "Invalid context");
         check(batch >= 1 && batch <= 32 && groups >= 1 && groups <= 32, "Invalid batch/split");
         {
             std::ifstream in(path, std::ios::binary);
@@ -107,8 +109,8 @@ public:
             in.read(reinterpret_cast<char*>(top.data()), sizeof(top));
             check(bool(in) && top[6] == 0x41495241 && top[10] == 1 && top[11] == 3, "Invalid Aria Qwen3.5 weight file");
             bits = tableBits = top[0];
-            if (bits == 12) { bits = 8; tableBits = 4; rerank = refine; }
-            else if (bits == 4) { rerank = refine; }
+            if (bits == 12) { bits = 8; tableBits = 4; }
+            if (bits != 16) rerank = refine;
             check(bits == 4 || bits == 8 || bits == 16, "Invalid precision");
 
             Buffer* dsts[3] = {&embedBuf, &layerBuf[0], &layerBuf[1]};

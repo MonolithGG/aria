@@ -143,10 +143,16 @@ def _parse_stop(stop) -> list[str]:
 
 def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = None,
           default_thinking: bool = True, default_temp: float = 0.7, default_rep: float = 1.15,
-          default_min_p: float = 0.05):
+          default_min_p: float = 0.05, default_max_tokens: int | None = None):
     lock = threading.Lock()
     created_at = int(time.time())
     model_id = ai.model.name
+    context_length = getattr(ai, 'context', ai.spec.CAPACITY)
+    if default_max_tokens is None:
+        default_max_tokens = getattr(ai, 'max_output_tokens', None)
+    default_max = int(default_max_tokens) if default_max_tokens is not None else 512
+    if default_max < 1:
+        raise ValueError('Default max tokens must be at least 1.')
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -208,7 +214,7 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                     'family': ai.family,
                     'mode': ai.mode,
                     'device': ai.device,
-                    'context_length': ai.spec.CAPACITY,
+                    'context_length': context_length,
                 })
                 return
             if not self._check_auth():
@@ -221,7 +227,7 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                         'object': 'model',
                         'created': created_at,
                         'owned_by': 'monolith',
-                        'context_length': ai.spec.CAPACITY,
+                        'context_length': context_length,
                     }],
                 })
                 return
@@ -239,11 +245,13 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                 self._send_error(404, f'Unknown endpoint: {path}', 'not_found_error')
 
         def _sampling_args(self, req: dict, prompt_ids: list[int], extra_stops: list[str]):
-            max_tok = req.get('max_completion_tokens', req.get('max_tokens', 512))
-            max_tok = int(max_tok) if max_tok is not None else 512
-            avail = ai.spec.CAPACITY - len(prompt_ids)
+            max_tok = req.get('max_completion_tokens')
+            if max_tok is None:
+                max_tok = req.get('max_tokens', req.get('max_output_tokens', default_max))
+            max_tok = int(max_tok) if max_tok is not None else default_max
+            avail = context_length - len(prompt_ids)
             if avail < 1:
-                raise ValueError(f'Prompt length ({len(prompt_ids)}) exceeds context ({ai.spec.CAPACITY}).')
+                raise ValueError(f'Prompt length ({len(prompt_ids)}) exceeds context ({context_length}).')
             count = max(1, min(max_tok, avail))
             temp = float(req.get('temperature', default_temp))
             rep = float(req.get('repetition_penalty', default_rep))
@@ -432,7 +440,7 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
     base = f'http://{host}:{port}'
     print(f'Aria API server listening on {base}', file=sys.stderr)
     print(f'  Model:   {model_id} ({ai.family}, {ai.mode}) on {ai.device}', file=sys.stderr)
-    print(f'  Context: {ai.spec.CAPACITY} tokens | Thinking: {"on" if default_thinking else "off"}', file=sys.stderr)
+    print(f'  Context: {context_length} tokens | Max output: {default_max} | Thinking: {"on" if default_thinking else "off"}', file=sys.stderr)
     print(f'  Routes:  GET {base}/v1/models | POST {base}/v1/chat/completions | POST {base}/v1/completions | GET {base}/health', file=sys.stderr, flush=True)
     try:
         httpd.serve_forever()

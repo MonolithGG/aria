@@ -6,23 +6,23 @@
 using namespace aria;
 
 static std::unique_ptr<ModelEngine> create_engine(
-    const std::string& path, std::array<u32, 5> lanes, u32 splits, u32 chunk, bool refine) {
+    const std::string& path, std::array<u32, 5> lanes, u32 splits, u32 chunk, bool refine, u32 capacity) {
     std::ifstream in(path, std::ios::binary);
     check(bool(in), "Cannot open " + path);
     std::array<u32, 16> hdr{};
     in.read(reinterpret_cast<char*>(hdr.data()), sizeof(hdr));
     check(bool(in) && hdr[6] == 0x41495241, "Invalid Aria weight file");
     u32 arch = hdr[10];
-    if (arch == 0) return std::make_unique<Gemma3Engine>(path, lanes, splits, chunk, refine);
-    if (arch == 1) return std::make_unique<Qwen35Engine>(path, lanes, splits, chunk, refine);
+    if (arch == 0) return std::make_unique<Gemma3Engine>(path, lanes, splits, chunk, refine, capacity);
+    if (arch == 1) return std::make_unique<Qwen35Engine>(path, lanes, splits, chunk, refine, capacity);
     throw std::runtime_error("Unsupported Aria architecture ID: " + std::to_string(arch));
 }
 
 int main(int argc, char** argv) try {
-    check(argc == 10, "aria.exe FILE P0 P1 P2 P3 VOCAB SPLITS BATCH REFINE");
+    check(argc == 11, "aria.exe FILE P0 P1 P2 P3 VOCAB SPLITS BATCH REFINE CONTEXT");
     auto arg = [&](int i) { return u32(std::stoul(argv[i])); };
     auto t = Clock::now();
-    auto engine = create_engine(argv[1], {arg(2), arg(3), arg(4), arg(5), arg(6)}, arg(7), arg(8), arg(9) != 0);
+    auto engine = create_engine(argv[1], {arg(2), arg(3), arg(4), arg(5), arg(6)}, arg(7), arg(8), arg(9) != 0, arg(10));
     std::cout << "READY " << seconds(t) << " " << engine->device_name() << std::endl;
     std::string line;
     while (std::getline(std::cin, line)) {

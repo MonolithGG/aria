@@ -46,8 +46,10 @@ def _find_safetensors(folder: Path) -> Path:
 def _expand_bf16(x: np.ndarray) -> np.ndarray:
     return (x.astype(np.uint32) << 16).view(np.float32)
 
-def pack(folder: Path = DEFAULT, mode: str = 'mixed') -> Path:
+def pack(folder: Path = DEFAULT, mode: str = 'mixed', capacity: int = CAPACITY) -> Path:
     folder = Path(folder)
+    if not (1 <= capacity <= CAPACITY):
+        raise ValueError(f'Context ({capacity}) must be between 1 and {CAPACITY} for Qwen3.5-2B.')
     raw_cfg = json.loads((folder / 'config.json').read_text(encoding='utf8'))
     cfg = raw_cfg.get('text_config', raw_cfg)
     for key, want in dict(
@@ -64,9 +66,11 @@ def pack(folder: Path = DEFAULT, mode: str = 'mixed') -> Path:
         raise ValueError('Unsupported Qwen3.5 layer_types schedule')
 
     source = _find_safetensors(folder)
-    tag = hashlib.sha256(f'{source.resolve()}:{source.stat().st_mtime_ns}:{source.stat().st_size}:qwen35v1'.encode()).hexdigest()[:16]
-    if mode in ('mixed', 'q4'):
+    tag = hashlib.sha256(f'{source.resolve()}:{source.stat().st_mtime_ns}:{source.stat().st_size}:qwen35v2'.encode()).hexdigest()[:16]
+    if mode != 'bf16':
         tag += 'r'
+    if capacity != CAPACITY:
+        tag += f'c{capacity}'
     out = ROOT / 'cache' / f'{tag}-{mode}.aria'
     if out.exists():
         return out
@@ -137,9 +141,9 @@ def pack(folder: Path = DEFAULT, mode: str = 'mixed') -> Path:
     bits_code = {'bf16': 16, 'q8': 8, 'q4': 4, 'mixed': 12}[mode]
     fbits = 8 if bits_code == 12 else bits_code
 
-    # Precompute partial RoPE (rotary_dim=64, theta=10_000_000) -> [CAPACITY, 64] (cos[32], sin[32])
+    # Precompute partial RoPE (rotary_dim=64, theta=10_000_000) -> [capacity, 64] (cos[32], sin[32])
     inv = 1.0 / (np.float32(1e7) ** (np.arange(0, 64, 2, dtype='f4') / 64.0))
-    angle = np.arange(CAPACITY, dtype='f4')[:, None] * inv
+    angle = np.arange(capacity, dtype='f4')[:, None] * inv
     rope_table = np.concatenate([np.cos(angle), np.sin(angle)], axis=1).astype('<f4')
 
     embed = tensor('embed_tokens.weight', (VOCAB, 2048))
@@ -171,8 +175,7 @@ def pack(folder: Path = DEFAULT, mode: str = 'mixed') -> Path:
             else:
                 h[8] = store(embed)
                 matrix(1, embed, 4 if bits_code == 12 else bits_code, channels)
-                if bits_code in (4, 12):
-                    h[9] = store((1.0 / channels).astype('<f4'))
+                h[9] = store((1.0 / channels).astype('<f4'))
             h[3] = store(final_norm)
             h[4] = store(rope_table)
             h[10] = store(layer0_norm)

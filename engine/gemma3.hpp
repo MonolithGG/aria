@@ -4,9 +4,10 @@
 namespace aria {
 
 class Gemma3Engine final : public ModelEngine {
-    static constexpr u32 capacity = 32768, prefix = 16, logits = 8 * 43264, vocab = 262144;
+    static constexpr u32 prefix = 16, logits = 8 * 43264, vocab = 262144;
     Device gpu;
     Buffer weights, state, control;
+    const u32 capacity;
     std::vector<float> io;
     std::unordered_map<std::string, std::vector<u32>> shaders;
     u32 bits = 0, tableBits = 0, groups = 0, batch = 0;
@@ -63,16 +64,18 @@ class Gemma3Engine final : public ModelEngine {
     }
 
 public:
-    Gemma3Engine(const std::string& path, std::array<u32, 5> lanes, u32 splits, u32 chunk, bool refine)
-        : io(capacity + prefix + 1), groups(splits), batch(chunk), width(lanes) {
+    Gemma3Engine(const std::string& path, std::array<u32, 5> lanes, u32 splits, u32 chunk, bool refine, u32 cap)
+        : capacity(cap), io(capacity + prefix + 1), groups(splits), batch(chunk), width(lanes) {
         check(gpu.info().wave == 64, "This build requires wave64.");
+        check(capacity >= 1 && capacity <= 32768, "Invalid context");
         check(batch >= 1 && batch <= 32 && groups >= 1 && groups <= 32, "Invalid batch/split");
         {
             auto data = load_file<float>(path, 650u << 20);
             auto word = [&](size_t index) { return std::bit_cast<u32>(data.at(index)); };
             check(word(6) == 0x41495241 && word(7) == data.size(), "Invalid Aria Gemma3 weight file");
             bits = tableBits = word(0);
-            if (bits == 12) { bits = 8; tableBits = 4; rerank = refine; }
+            if (bits == 12) { bits = 8; tableBits = 4; }
+            if (bits != 16) rerank = refine;
             check(bits == 4 || bits == 8 || bits == 16, "Invalid precision");
             auto valid = [&](u32 i, u32 count) {
                 check(word(i) >= 512 && uint64_t(word(i)) + count <= data.size(), "Invalid weight offset");
