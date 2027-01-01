@@ -4,7 +4,6 @@ import {
   Download,
   Menu,
   Pencil,
-  Settings as SettingsIcon,
   X,
   Check,
   LoaderCircle,
@@ -196,7 +195,6 @@ export default function ChatApp() {
   const contextPercent = capacity > 0 ? (monitorUsed / capacity) * 100 : 0
   const contextWarning = contextPercent >= settings.context_warn
   const contextFull = monitorUsed >= capacity
-  const online = !offline && status?.status === 'ready'
   const busy = switching || loadingChat
   const placeholder = activeModel && !activeModel.chat ? t('completionPlaceholder') : t('chatPlaceholder')
 
@@ -741,8 +739,6 @@ export default function ChatApp() {
         onTogglePin={togglePin}
         language={settings.language}
         onOpenSettings={() => setSettingsOpen(true)}
-        online={online}
-        activeModel={activeModel}
         streaming={streaming}
         contextMonitor={(
           <ContextMonitor
@@ -818,9 +814,6 @@ export default function ChatApp() {
                 <Download size={16} />
               </button>
             )}
-            <button type="button" className="chat-icon-btn chat-header-action" onClick={() => setSettingsOpen(true)} title={t('settings')} aria-label={t('settings')}>
-              <SettingsIcon size={17} />
-            </button>
           </div>
         </div>
 
@@ -839,11 +832,6 @@ export default function ChatApp() {
         ) : messages.length === 0 ? (
           <div className="chat-empty">
             <div className="chat-empty-art" aria-hidden="true"><DuneCanvas /></div>
-            <div className="chat-empty-content">
-              <h2>
-                {t('emptyTitle')} <em>{t('emptyTitleAccent')}</em>
-              </h2>
-            </div>
           </div>
         ) : (
           <MessageList

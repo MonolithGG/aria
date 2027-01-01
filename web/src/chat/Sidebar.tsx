@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, Pencil, Pin, Plus, Search, Settings, Trash2 as Trash, X } from 'lucide-react'
-import type { ChatSummary, Language, ModelInfo } from './types'
+import type { ChatSummary, Language } from './types'
 import type { Translate } from './i18n'
 
 function startOfDay(ts: number): number {
@@ -54,8 +54,6 @@ export default function Sidebar({
   onTogglePin,
   language,
   onOpenSettings,
-  online,
-  activeModel,
   streaming,
   contextMonitor,
   t,
@@ -73,8 +71,6 @@ export default function Sidebar({
   onTogglePin: (chat: ChatSummary) => void
   language: Language
   onOpenSettings: () => void
-  online: boolean
-  activeModel: ModelInfo | null
   streaming: boolean
   contextMonitor: ReactNode
   t: Translate
@@ -214,12 +210,6 @@ export default function Sidebar({
         </div>
 
         <div className="chat-sidebar-foot">
-          <div className="chat-status-row">
-            <span className={`chat-status-dot ${online ? 'is-online' : 'is-offline'}`} />
-            <span className="chat-status-text">
-              {online ? (activeModel ? activeModel.label : t('online')) : t('offline')}
-            </span>
-          </div>
           <div className="chat-sidebar-actions">
             {contextMonitor}
             <button type="button" className="chat-icon-btn" onClick={onOpenSettings} aria-label={t('settings')} title={t('settings')}>
