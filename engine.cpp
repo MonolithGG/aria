@@ -37,6 +37,8 @@ struct Engine {
     Plan prefill,decode,preBatch,decBatch;
     u32 batch;
     bool rerank=false;
+    float repPenalty=1.0f,temperature=0.0f,minP=0.0f;
+    u32 repWindow=0,rngSeed=1;
     explicit Engine(const std::string& path,std::array<u32,5> lanes,u32 splits,u32 chunk,bool refine):
         io(capacity+prefix+1),groups(splits),width(lanes),batch(chunk) {
         check(gpu.info().wave==64,"This build requires wave64.");
@@ -132,6 +134,11 @@ struct Engine {
         u32 len=u32(prompt.size());
         check(len>0 && len<=capacity && count && count<=capacity-len+1,"Prompt + generated tokens exceed context");
         io[0]=0;
+        io[1]=repPenalty;
+        io[2]=std::bit_cast<float>(repWindow);
+        io[3]=temperature;
+        io[4]=minP;
+        io[5]=std::bit_cast<float>(rngSeed);
         for(u32 i=0;i<len;i++) {
             check(prompt[i]<vocab,"Token outside vocabulary");
             io[prefix+i]=std::bit_cast<float>(prompt[i]);
@@ -190,6 +197,11 @@ int main(int argc,char** argv) try {
     std::string line;
     while(std::getline(std::cin,line)) {
         if(line=="EXIT") break;
+        if(line.rfind("CFG ",0)==0) {
+            std::istringstream cfg(line.substr(4));
+            check(bool(cfg>>engine.repPenalty>>engine.repWindow>>engine.temperature>>engine.minP>>engine.rngSeed),"Expected CFG rep win temp minp seed");
+            continue;
+        }
         std::istringstream row(line);
         u32 count,stop,id;
         std::string dump;
