@@ -406,6 +406,27 @@
   align-items: center;
   gap: 2px;
 }
+.chat-sidebar-actions .chat-context-monitor {
+  flex: 1;
+  min-width: 0;
+}
+.chat-sidebar-actions .chat-context-trigger {
+  width: 100%;
+  justify-content: flex-start;
+}
+.chat-sidebar-actions .chat-context-ring {
+  flex: 1;
+  width: auto;
+  min-width: 26px;
+}
+.chat-sidebar .chat-context-popover {
+  position: absolute;
+  top: auto;
+  right: auto;
+  bottom: calc(100% + 10px);
+  left: -4px;
+  width: min(244px, calc(100vw - 24px));
+}
 .chat-lang-select {
   flex: 1;
   display: flex;

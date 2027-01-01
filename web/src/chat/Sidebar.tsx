@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Globe, Pencil, Pin, Plus, Search, Settings, Trash2 as Trash, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Check, Pencil, Pin, Plus, Search, Settings, Trash2 as Trash, X } from 'lucide-react'
 import type { ChatSummary, Language, ModelInfo } from './types'
 import type { Translate } from './i18n'
 
@@ -53,11 +53,11 @@ export default function Sidebar({
   onDelete,
   onTogglePin,
   language,
-  onLanguage,
   onOpenSettings,
   online,
   activeModel,
   streaming,
+  contextMonitor,
   t,
 }: {
   open: boolean
@@ -72,11 +72,11 @@ export default function Sidebar({
   onDelete: (chat: ChatSummary) => void
   onTogglePin: (chat: ChatSummary) => void
   language: Language
-  onLanguage: (language: Language) => void
   onOpenSettings: () => void
   online: boolean
   activeModel: ModelInfo | null
   streaming: boolean
+  contextMonitor: ReactNode
   t: Translate
 }) {
   const [renamingId, setRenamingId] = useState<string | null>(null)
@@ -221,13 +221,7 @@ export default function Sidebar({
             </span>
           </div>
           <div className="chat-sidebar-actions">
-            <label className="chat-lang-select" title={t('language')}>
-              <Globe size={13} />
-              <select value={language} onChange={(event) => onLanguage(event.target.value as Language)} aria-label={t('language')}>
-                <option value="pt">{t('portuguese')}</option>
-                <option value="en">{t('english')}</option>
-              </select>
-            </label>
+            {contextMonitor}
             <button type="button" className="chat-icon-btn" onClick={onOpenSettings} aria-label={t('settings')} title={t('settings')}>
               <Settings size={15} />
             </button>

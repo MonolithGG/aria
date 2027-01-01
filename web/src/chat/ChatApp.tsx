@@ -431,17 +431,6 @@ export default function ChatApp() {
     }
   }
 
-  async function handleLanguage(language: Settings['language']) {
-    const next = { ...settings, language }
-    setSettings(next)
-    persistLocalSettings(next)
-    try {
-      await saveSettings({ language })
-    } catch {
-      // local state still applies
-    }
-  }
-
   async function handleSelectModel(model: ModelInfo) {
     if (streaming) {
       showToast(t('switchModelBusy'), 'error')
@@ -751,11 +740,24 @@ export default function ChatApp() {
         onDelete={(chat) => setConfirmDelete(chat)}
         onTogglePin={togglePin}
         language={settings.language}
-        onLanguage={handleLanguage}
         onOpenSettings={() => setSettingsOpen(true)}
         online={online}
         activeModel={activeModel}
         streaming={streaming}
+        contextMonitor={(
+          <ContextMonitor
+            used={monitorUsed}
+            capacity={capacity}
+            percent={contextPercent}
+            warn={contextWarning}
+            promptTokens={lastUsage?.prompt_tokens ?? null}
+            completionTokens={lastUsage?.completion_tokens ?? null}
+            draftTokens={draftTokens}
+            actual={Boolean(lastUsage)}
+            contextWarn={settings.context_warn}
+            t={t}
+          />
+        )}
         t={t}
       />
 
@@ -803,18 +805,6 @@ export default function ChatApp() {
             </div>
           </div>
           <div className="chat-header-right">
-            <ContextMonitor
-              used={monitorUsed}
-              capacity={capacity}
-              percent={contextPercent}
-              warn={contextWarning}
-              promptTokens={lastUsage?.prompt_tokens ?? null}
-              completionTokens={lastUsage?.completion_tokens ?? null}
-              draftTokens={draftTokens}
-              actual={Boolean(lastUsage)}
-              contextWarn={settings.context_warn}
-              t={t}
-            />
             <ModelPicker
               models={models}
               activeModel={activeModel}
