@@ -12,7 +12,6 @@ import {
 import DuneCanvas from '../components/DuneCanvas'
 import Sidebar from './Sidebar'
 import ModelPicker from './ModelPicker'
-import ThinkingPicker from './ThinkingPicker'
 import ContextMonitor from './ContextMonitor'
 import MessageList from './MessageList'
 import Composer from './Composer'
@@ -787,6 +786,18 @@ export default function ChatApp() {
       contextWarning={contextWarning}
       contextFull={contextFull}
       contextPercent={contextPercent}
+      menu={(
+        <ModelPicker
+          models={models}
+          activeModel={activeModel}
+          switching={switching}
+          busy={streaming}
+          thinkingValue={effectiveThinking}
+          onSelect={handleSelectModel}
+          onThinking={handleThinking}
+          t={t}
+        />
+      )}
       t={t}
     />
   )
@@ -869,20 +880,6 @@ export default function ChatApp() {
             </div>
           </div>
           <div className="chat-header-right">
-            <ModelPicker
-              models={models}
-              activeModel={activeModel}
-              switching={switching}
-              busy={streaming}
-              onSelect={handleSelectModel}
-              t={t}
-            />
-            <ThinkingPicker
-              model={activeModel}
-              value={effectiveThinking}
-              onChange={handleThinking}
-              t={t}
-            />
             {currentChat && messages.length > 0 && (
               <button type="button" className="chat-icon-btn chat-header-action" onClick={exportCurrentChat} title={t('export')} aria-label={t('export')}>
                 <Download size={16} />
@@ -973,8 +970,8 @@ export default function ChatApp() {
             <p>{t('deleteChatDesc')}</p>
             <div className="chat-confirm-chat">“{confirmDelete.title}”</div>
             <div className="chat-modal-foot">
-              <button type="button" className="button compact" onClick={() => setConfirmDelete(null)}>{t('cancel')}</button>
-              <button type="button" className="button compact chat-danger-btn" onClick={deleteChatConfirmed}>{t('confirmDelete')}</button>
+              <button type="button" className="chat-ghost-btn" onClick={() => setConfirmDelete(null)}>{t('cancel')}</button>
+              <button type="button" className="chat-confirm-danger" onClick={deleteChatConfirmed}>{t('confirmDelete')}</button>
             </div>
           </div>
         </div>
@@ -987,8 +984,8 @@ export default function ChatApp() {
             <h2>{t('clearAllTitle')}</h2>
             <p>{t('clearAllDesc')}</p>
             <div className="chat-modal-foot">
-              <button type="button" className="button compact" onClick={() => setConfirmClear(false)}>{t('cancel')}</button>
-              <button type="button" className="button compact chat-danger-btn" onClick={clearAllConfirmed}>{t('confirmClear')}</button>
+              <button type="button" className="chat-ghost-btn" onClick={() => setConfirmClear(false)}>{t('cancel')}</button>
+              <button type="button" className="chat-confirm-danger" onClick={clearAllConfirmed}>{t('confirmClear')}</button>
             </div>
           </div>
         </div>

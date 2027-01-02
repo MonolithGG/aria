@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { ArrowUp, Square } from 'lucide-react'
 import type { ModelInfo } from './types'
 import type { Translate } from './i18n'
@@ -16,6 +17,7 @@ export default function Composer({
   contextWarning,
   contextFull,
   contextPercent,
+  menu,
   t,
 }: {
   value: string
@@ -31,6 +33,7 @@ export default function Composer({
   contextWarning: boolean
   contextFull: boolean
   contextPercent: number
+  menu?: ReactNode
   t: Translate
 }) {
   function submit() {
@@ -65,6 +68,7 @@ export default function Composer({
           disabled={disabled || !ready}
           aria-label={placeholder}
         />
+        {menu}
         {streaming ? (
           <button type="button" className="chat-send-btn is-stop" onClick={onStop} aria-label={t('stop')} title={t('stop')}>
             <Square size={13} fill="currentColor" />
