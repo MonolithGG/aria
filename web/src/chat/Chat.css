@@ -912,6 +912,7 @@
   position: relative;
   flex: 1;
   min-height: 0;
+  margin-top: -58px;
   overflow: hidden;
   display: flex;
   align-items: center;
