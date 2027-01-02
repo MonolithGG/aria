@@ -942,6 +942,23 @@
     radial-gradient(620px 420px at 50% 42%, #050505cc 0%, #050505 78%),
     linear-gradient(180deg, #05050500 35%, #050505 100%);
 }
+.chat-empty-stage {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 30px;
+  padding: 0 24px;
+}
+.chat-empty-stage .chat-composer-wrap {
+  width: 100%;
+  max-width: 744px;
+  margin: 0;
+  padding: 0;
+  background: none;
+}
 .chat-empty-content {
   position: relative;
   z-index: 2;
@@ -1924,8 +1941,12 @@
   .chat-composer-wrap {
     padding: 4px 16px 12px;
   }
+  .chat-empty-stage {
+    gap: 24px;
+    padding: 0 16px;
+  }
   .chat-empty-content {
-    width: calc(100% - 32px);
+    width: 100%;
   }
   .chat-context-popover {
     position: fixed;

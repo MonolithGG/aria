@@ -772,6 +772,25 @@ export default function ChatApp() {
     )
   }
 
+  const composerNode = (
+    <Composer
+      value={composer}
+      onChange={setComposer}
+      onSend={() => sendMessage()}
+      onStop={stopStream}
+      streaming={streaming}
+      disabled={offline || busy || status?.status !== 'ready' || !activeModel}
+      ready={Boolean(activeModel) && status?.status === 'ready'}
+      sendOnEnter={settings.sendOnEnter}
+      placeholder={placeholder}
+      activeModel={activeModel}
+      contextWarning={contextWarning}
+      contextFull={contextFull}
+      contextPercent={contextPercent}
+      t={t}
+    />
+  )
+
   return (
     <div className={`chat-shell ${settings.compact ? 'is-compact' : ''}`}>
       <Sidebar
@@ -880,50 +899,46 @@ export default function ChatApp() {
         )}
 
         {loadingChat ? (
-          <div className="chat-loading-chat">
-            <LoaderCircle size={20} className="chat-spin" />
-            {t('loading')}
-          </div>
+          <>
+            <div className="chat-loading-chat">
+              <LoaderCircle size={20} className="chat-spin" />
+              {t('loading')}
+            </div>
+            {composerNode}
+          </>
         ) : messages.length === 0 ? (
           <div className="chat-empty">
             <div className="chat-empty-art" aria-hidden="true"><DuneCanvas /></div>
+            <div className="chat-empty-stage">
+              <div className="chat-empty-content">
+                <h2>
+                  {t('emptyTitle')} <em>{t('emptyTitleAccent')}</em>
+                </h2>
+              </div>
+              {composerNode}
+            </div>
           </div>
         ) : (
-          <MessageList
-            messages={messages}
-            streaming={streaming}
-            settings={settings}
-            onRegenerate={regenerateLast}
-            t={t}
-          />
+          <>
+            <MessageList
+              messages={messages}
+              streaming={streaming}
+              settings={settings}
+              onRegenerate={regenerateLast}
+              t={t}
+            />
+            {streamError && (
+              <div className="chat-stream-error">
+                <AlertTriangle size={15} />
+                <span>{streamError}</span>
+                <button type="button" className="chat-icon-btn" onClick={() => setStreamError(null)} aria-label={t('dismiss')}>
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+            {composerNode}
+          </>
         )}
-
-        {streamError && (
-          <div className="chat-stream-error">
-            <AlertTriangle size={15} />
-            <span>{streamError}</span>
-            <button type="button" className="chat-icon-btn" onClick={() => setStreamError(null)} aria-label={t('dismiss')}>
-              <X size={14} />
-            </button>
-          </div>
-        )}
-
-        <Composer
-          value={composer}
-          onChange={setComposer}
-          onSend={() => sendMessage()}
-          onStop={stopStream}
-          streaming={streaming}
-          disabled={offline || busy || status?.status !== 'ready' || !activeModel}
-          ready={Boolean(activeModel) && status?.status === 'ready'}
-          sendOnEnter={settings.sendOnEnter}
-          placeholder={placeholder}
-          activeModel={activeModel}
-          contextWarning={contextWarning}
-          contextFull={contextFull}
-          contextPercent={contextPercent}
-          t={t}
-        />
       </div>
 
       {switching && (
