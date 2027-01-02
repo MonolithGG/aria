@@ -45,11 +45,11 @@ export default function ModelPicker({
       const vh = window.innerHeight
       const gap = 10
       const margin = 12
-      const width = Math.min(600, vw - margin * 2)
+      const width = Math.min(500, vw - margin * 2)
       const spaceAbove = rect.top - gap - margin
       const spaceBelow = vh - rect.bottom - gap - margin
       const openAbove = spaceAbove >= 260 || spaceAbove >= spaceBelow
-      const maxHeight = Math.max(180, Math.min(480, openAbove ? spaceAbove : spaceBelow))
+      const maxHeight = Math.max(180, Math.min(400, openAbove ? spaceAbove : spaceBelow))
       const left = Math.min(Math.max(margin, rect.right - width), vw - width - margin)
       if (openAbove) {
         setMenuPosition({ left, width, maxHeight, bottom: vh - rect.top + gap })
@@ -119,9 +119,9 @@ export default function ModelPicker({
         disabled={switching}
         title={t('selectModel')}
       >
-        {switching ? <LoaderCircle size={13} className="chat-spin" /> : <Cpu size={13} />}
+        {switching ? <LoaderCircle size={12} className="chat-spin" /> : <Cpu size={12} />}
         <span className="chat-model-trigger-label">{triggerLabel}</span>
-        <ChevronDown size={13} className={open ? 'chat-chevron-open' : ''} />
+        <ChevronDown size={12} className={open ? 'chat-chevron-open' : ''} />
       </button>
 
       {open && menuPosition && (
