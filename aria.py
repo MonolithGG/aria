@@ -20,6 +20,7 @@ class Aria:
         self.spec = get_spec(self.family)
         self.vocab = item.vocab or self.spec.VOCAB
         self.chat = item.chat if chat is None else bool(chat)
+        self.thinking = dict(item.thinking or {'supported': False, 'modes': [], 'default': None, 'efforts': [], 'preserve': False})
         self.eos = (1,106) if self.chat and item.family=="gemma3" else self.spec.EOS_IDS
         self.context = item.capacity if context is None else context
         mode = item.mode
@@ -244,7 +245,12 @@ def main():
     parser.add_argument('--host', default='127.0.0.1', help='Server bind host (default: 127.0.0.1)')
     parser.add_argument('--port', type=int, default=None, help='Server listen port (default: 8000; 8080 with --web)')
     parser.add_argument('--api-key', default=None, help='Optional Bearer API key for --serve')
-    parser.add_argument('--no-think', action='store_true', help='Disable <think> reasoning block by default in chat API (Qwen3.5)')
+    parser.add_argument('--no-think', action='store_true', help='Disable thinking/reasoning by default in the chat API (alias for --thinking off)')
+    parser.add_argument('--thinking', '--reasoning-effort', dest='thinking', default=None, help='Default thinking mode for the chat API: auto, off, on, minimal, low, medium, high, xhigh, max (model-dependent)')
+    preserve = parser.add_mutually_exclusive_group()
+    preserve.add_argument('--preserve-thinking', dest='preserve_thinking', action='store_true', help='Preserve historical reasoning content when the chat template supports it')
+    preserve.add_argument('--no-preserve-thinking', dest='preserve_thinking', action='store_false', help='Strip historical reasoning content from chat prompts')
+    parser.set_defaults(preserve_thinking=None)
     parser.add_argument('--web', action='store_true', help='Serve the integrated Aria web chat UI (same as: python aria.py web)')
     parser.add_argument('--aria-port', type=int, default=8010, help='Internal Aria API port used by the web chat server (default: 8010)')
     parser.add_argument('--db', default=None, help='SQLite database path for the web chat server')
@@ -268,9 +274,10 @@ def main():
             from server import serve
             temp = 0.0 if a.greedy else (0.7 if a.temp is None else a.temp)
             rep = 1.0 if a.greedy else (1.15 if a.rep_penalty is None else a.rep_penalty)
+            default_thinking = 'off' if a.no_think else a.thinking
             serve(ai, host=a.host, port=a.port or 8000, api_key=a.api_key,
-                  default_thinking=not a.no_think, default_temp=temp, default_rep=rep, default_min_p=a.min_p,
-                  default_max_tokens=a.max_output_tokens)
+                  default_thinking=default_thinking, default_temp=temp, default_rep=rep, default_min_p=a.min_p,
+                  default_max_tokens=a.max_output_tokens, default_preserve_thinking=a.preserve_thinking)
             return
         if a.bench:
             prompt = a.prompt or 'The capital of France is'

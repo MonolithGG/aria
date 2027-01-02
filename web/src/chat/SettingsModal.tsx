@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Database, Download, Gauge, Globe, Info, RotateCcw, Settings as SettingsIcon, SlidersHorizontal, Trash2, X, Check } from 'lucide-react'
-import { defaultSettings, type AriaStatus, type ModelInfo, type Settings } from './types'
-import { makeTranslator } from './i18n'
+import { defaultSettings, resolveThinkingMode, type AriaStatus, type ModelInfo, type Settings } from './types'
+import { makeTranslator, thinkingModeKey } from './i18n'
 
 type Tab = 'general' | 'generation' | 'context' | 'data' | 'about'
 
@@ -153,7 +153,41 @@ export default function SettingsModal({
                   <strong>{td('systemPrompt')}</strong>
                   <textarea className="chat-system-prompt" rows={3} value={draft.system_prompt} onChange={(event) => update('system_prompt', event.target.value)} placeholder={td('systemPromptPlaceholder')} aria-label={td('systemPrompt')} />
                 </div>
-                <Toggle checked={draft.thinking} onChange={(value) => update('thinking', value)} label={td('thinking')} />
+                {(() => {
+                  const capability = activeModel?.thinking
+                  const supported = Boolean(capability?.supported && capability.modes?.length)
+                  const modes = supported ? capability!.modes : []
+                  const current = supported ? resolveThinkingMode(draft.thinking, activeModel) : 'off'
+                  return (
+                    <>
+                      <div className="chat-setting-block">
+                        <div className="chat-setting-block-head">
+                          <strong>{td('thinking')}</strong>
+                          <span className="chat-setting-value">{td(thinkingModeKey(current))}</span>
+                        </div>
+                        <select
+                          className="chat-thinking-select"
+                          value={current}
+                          disabled={!supported}
+                          onChange={(event) => update('thinking', event.target.value)}
+                          aria-label={td('thinking')}
+                        >
+                          {supported
+                            ? modes.map((mode) => <option key={mode} value={mode}>{td(thinkingModeKey(mode))}</option>)
+                            : <option value="off">{td('thinkingOff')}</option>}
+                        </select>
+                        {!supported && <p className="chat-setting-hint">{td('thinkingUnsupported')}</p>}
+                      </div>
+                      {supported && capability?.preserve && (
+                        <Toggle
+                          checked={draft.preserve_thinking ?? activeModel?.thinking?.preserve_default ?? true}
+                          onChange={(value) => update('preserve_thinking', value)}
+                          label={td('preserveThinking')}
+                        />
+                      )}
+                    </>
+                  )
+                })()}
               </>
             )}
 

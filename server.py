@@ -1,6 +1,7 @@
 """Capability-aware OpenAI-compatible HTTP API server for Aria (/v1/completions, /v1/chat/completions, /v1/models)."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json, sys, threading, time, uuid
+from thinking import default_capability, resolve_thinking
 
 def _extract_text(content) -> str:
     if content is None:
@@ -15,24 +16,89 @@ def _extract_text(content) -> str:
         return ''.join(parts)
     return str(content)
 
-def format_chat(family: str, messages: list, enable_thinking: bool = True) -> tuple[str, list[str]]:
+def _effort_instructions(effort: str | None) -> str:
+    if effort == 'xhigh':
+        return 'Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.'
+    if effort == 'high':
+        return 'Reasoning effort is set to high. Think through the task carefully, validate key assumptions, and prioritize correctness and clarity in the final answer.'
+    if effort == 'low':
+        return 'Reasoning effort is set to low. Keep your thinking brief and focused, moving directly to the conclusion without unnecessary elaboration.'
+    if effort == 'minimal':
+        return 'Reasoning effort is set to minimal. Keep your thinking to an absolute minimum and answer directly.'
+    if effort == 'max':
+        return 'Reasoning effort is set to max. Think as thoroughly as possible, explore alternatives, and verify every step before answering.'
+    return ''
+
+
+def _message_reasoning(msg: dict, content: str) -> tuple[str, str]:
+    reasoning = msg.get('reasoning_content')
+    if reasoning is None:
+        reasoning = msg.get('reasoning')
+    reasoning = reasoning.strip() if isinstance(reasoning, str) else ''
+    if not reasoning and '</think>' in content:
+        before, after = content.split('</think>', 1)
+        reasoning = before.split('<think>')[-1].strip()
+        content = after.lstrip('\r\n')
+    return reasoning, content
+
+
+def format_chat(family: str, messages: list, thinking: dict | None = None, capability: dict | None = None,
+                enable_thinking: bool = True) -> tuple[str, list[str]]:
     if not isinstance(messages, list) or not messages:
         raise ValueError('messages must be a non-empty list')
     if family == 'qwen3_5':
-        out = []
+        cap = capability or default_capability('qwen3_5', True)
+        efforts = cap.get('efforts') or []
+        if thinking is None:
+            if enable_thinking:
+                if efforts:
+                    mode = cap.get('default') if cap.get('default') not in (None, 'off') else (efforts[len(efforts) // 2] if efforts else 'on')
+                else:
+                    mode = 'on'
+            else:
+                mode = 'off'
+            thinking = {'mode': mode, 'enabled': mode != 'off',
+                        'effort': mode if mode in efforts else None, 'preserve': False}
+        mode = str(thinking.get('mode', 'off'))
+        enabled = bool(thinking.get('enabled', mode != 'off'))
+        preserve = bool(thinking.get('preserve')) if cap.get('preserve') else False
+        style_effort = bool(efforts)
+
+        normalized = []
         for msg in messages:
             role = str(msg.get('role', 'user')).strip().lower()
-            text = _extract_text(msg.get('content', ''))
             if role not in ('system', 'user', 'assistant'):
                 role = 'user'
-            if role == 'assistant' and not enable_thinking and '<think>' not in text:
-                out.append(f'<|im_start|>assistant\n<think>\n\n</think>\n\n{text}<|im_end|>\n')
+            content = _extract_text(msg.get('content', '')).strip()
+            reasoning, content = _message_reasoning(msg, content)
+            normalized.append({'role': role, 'content': content, 'reasoning': reasoning})
+
+        effort = thinking.get('effort') or mode
+        instruction_map = cap.get('instructions') or {}
+        instructions = (instruction_map.get(effort) if effort in instruction_map else _effort_instructions(effort)) if (style_effort and enabled) else ''
+        if instructions:
+            if normalized and normalized[0]['role'] == 'system':
+                first = normalized[0]['content']
+                normalized[0]['content'] = (instructions + '\n\n' + first) if first else instructions
             else:
-                out.append(f'<|im_start|>{role}\n{text}<|im_end|>\n')
-        if enable_thinking:
-            out.append('<|im_start|>assistant\n')
-        else:
-            out.append('<|im_start|>assistant\n<think>\n\n</think>\n\n')
+                normalized.insert(0, {'role': 'system', 'content': instructions, 'reasoning': ''})
+
+        last_query = max((i for i, item in enumerate(normalized) if item['role'] == 'user'), default=-1)
+        out = []
+        for idx, item in enumerate(normalized):
+            role, content, reasoning = item['role'], item['content'], item['reasoning']
+            if role == 'system':
+                out.append(f'<|im_start|>system\n{content}<|im_end|>\n')
+            elif role == 'user':
+                out.append(f'<|im_start|>user\n{content}<|im_end|>\n')
+            else:
+                include_reasoning = (preserve or idx > last_query) if style_effort else (idx > last_query)
+                if include_reasoning:
+                    out.append(f'<|im_start|>assistant\n<think>\n{reasoning}\n</think>\n\n{content}<|im_end|>\n')
+                else:
+                    out.append(f'<|im_start|>assistant\n{content}<|im_end|>\n')
+        out.append('<|im_start|>assistant\n')
+        out.append('<think>\n' if enabled else '<think>\n\n</think>\n\n')
         return ''.join(out), ['<|im_end|>', '<|endoftext|>']
 
     if family == 'gemma3':
@@ -58,9 +124,19 @@ def format_chat(family: str, messages: list, enable_thinking: bool = True) -> tu
 
     raise ValueError(f'Chat template is not available for family {family!r}; use POST /v1/completions with a text prompt.')
 
-def split_thinking(text: str) -> tuple[str | None, str]:
+def split_thinking(text: str, start_in_think: bool = False) -> tuple[str | None, str]:
     start = text.find('<think>')
     end = text.find('</think>')
+    if start_in_think:
+        if end != -1:
+            reasoning = text[:end]
+            if start != -1 and start < end:
+                reasoning = text[start + len('<think>'):end]
+            reasoning = reasoning.strip()
+            content = text[end + len('</think>'):].lstrip('\r\n')
+            return (reasoning or None), content
+        reasoning = text[start + len('<think>'):] if start != -1 else text
+        return reasoning.strip() or None, ''
     if start != -1 and end != -1 and end > start:
         reasoning = text[start + len('<think>'):end].strip()
         content = text[end + len('</think>'):].lstrip('\r\n')
@@ -71,9 +147,9 @@ def split_thinking(text: str) -> tuple[str | None, str]:
 
 class ThinkStreamFilter:
     """Routes <think>...</think> into reasoning_content and strips empty think tags in SSE."""
-    def __init__(self, active: bool):
+    def __init__(self, active: bool, start_in_think: bool = False):
         self.active = active
-        self.state = 'init' if active else 'content'
+        self.state = 'think' if (active and start_in_think) else ('init' if active else 'content')
         self.buf = ''
 
     def feed(self, chunk: str) -> list[tuple[str, str]]:
@@ -139,8 +215,9 @@ def _parse_stop(stop) -> list[str]:
     return []
 
 def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = None,
-          default_thinking: bool = True, default_temp: float = 0.7, default_rep: float = 1.15,
-          default_min_p: float = 0.05, default_max_tokens: int | None = None):
+          default_thinking=None, default_temp: float = 0.7, default_rep: float = 1.15,
+          default_min_p: float = 0.05, default_max_tokens: int | None = None,
+          default_preserve_thinking: bool | None = None):
     lock = threading.Lock()
     created_at = int(time.time())
     model_id = ai.model.name
@@ -149,6 +226,7 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
     capabilities = ['completions'] + (['chat.completions'] if chat_capable else [])
     endpoints = ['/v1/completions'] + (['/v1/chat/completions'] if chat_capable else [])
     model_kind = 'chat' if chat_capable else 'completion'
+    thinking_capability = dict(getattr(ai, 'thinking', None) or default_capability(ai.family, chat_capable))
     if default_max_tokens is None:
         default_max_tokens = getattr(ai, 'max_output_tokens', None)
     default_max = int(default_max_tokens) if default_max_tokens is not None else None
@@ -220,6 +298,7 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                     'model_kind': model_kind,
                     'capabilities': capabilities,
                     'endpoints': endpoints,
+                    'thinking': thinking_capability,
                 })
                 return
             if not self._check_auth():
@@ -237,6 +316,7 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                         'model_kind': model_kind,
                         'capabilities': capabilities,
                         'endpoints': endpoints,
+                        'thinking': thinking_capability,
                     }],
                 })
                 return
@@ -300,13 +380,17 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
             if req is None:
                 return
             try:
-                thinking = bool(req.get('enable_thinking', default_thinking))
-                prompt_text, family_stops = format_chat(ai.family, req.get('messages'), enable_thinking=thinking)
+                resolved = resolve_thinking(req, thinking_capability, default_thinking, default_preserve_thinking)
+                prompt_text, family_stops = format_chat(ai.family, req.get('messages'), thinking=resolved, capability=thinking_capability)
                 prompt_ids = ai.encode(prompt_text)
                 count, kw = self._sampling_args(req, prompt_ids, family_stops)
             except Exception as e:
                 self._send_error(400, str(e))
                 return
+            thinking_payload = {
+                'mode': resolved['mode'], 'enabled': resolved['enabled'],
+                'effort': resolved['effort'], 'preserve': resolved['preserve'],
+            }
 
             stream = bool(req.get('stream', False))
             req_id = f'chatcmpl-{uuid.uuid4().hex[:24]}'
@@ -319,7 +403,7 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                     'id': req_id, 'object': 'chat.completion.chunk', 'created': ts, 'model': req_model,
                     'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': ''}, 'finish_reason': None}],
                 })
-                flt = ThinkStreamFilter(ai.family == 'qwen3_5')
+                flt = ThinkStreamFilter(ai.family == 'qwen3_5', start_in_think=bool(ai.family == 'qwen3_5' and resolved['enabled']))
                 try:
                     with lock:
                         for kind, payload in ai.stream_generate(prompt_ids, count, stop=True, **kw):
@@ -348,6 +432,7 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                                         'prompt_tps': round(payload['prompt_tps'], 2),
                                         'decode_tps': round(payload['decode_tps'], 2),
                                     },
+                                    'thinking': thinking_payload,
                                 })
                     self._send_sse('[DONE]')
                 except BrokenPipeError:
@@ -360,7 +445,7 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                     for kind, payload in ai.stream_generate(prompt_ids, count, stop=True, emit=False, **kw):
                         if kind == 'done':
                             result = payload
-                reasoning, content = split_thinking(result['text']) if ai.family == 'qwen3_5' else (None, result['text'])
+                reasoning, content = split_thinking(result['text'], start_in_think=bool(resolved['enabled'])) if ai.family == 'qwen3_5' else (None, result['text'])
                 message = {'role': 'assistant', 'content': content}
                 if reasoning is not None:
                     message['reasoning_content'] = reasoning
@@ -384,6 +469,7 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
                         'prompt_tps': round(result['prompt_tps'], 2),
                         'decode_tps': round(result['decode_tps'], 2),
                     },
+                    'thinking': thinking_payload,
                 })
             except Exception as e:
                 self._send_error(500, str(e), 'server_error')
@@ -472,7 +558,11 @@ def serve(ai, host: str = '127.0.0.1', port: int = 8000, api_key: str | None = N
     print(f'Aria API server listening on {base}', file=sys.stderr)
     print(f'  Model:   {model_id} ({ai.family}, {ai.mode}) on {ai.device}', file=sys.stderr)
     if chat_capable:
-        print(f'  API:     chat-capable | Thinking: {"on" if default_thinking else "off"}', file=sys.stderr)
+        if thinking_capability.get('supported'):
+            modes = '/'.join(thinking_capability.get('modes', []))
+            print(f'  API:     chat-capable | Thinking: {modes} (default {thinking_capability.get("default")})', file=sys.stderr)
+        else:
+            print('  API:     chat-capable | Thinking: not supported', file=sys.stderr)
     else:
         print('  API:     completion-only (base model; chat completions disabled)', file=sys.stderr)
     print(f'  Context: {context_length} tokens | Max output: {default_max if default_max is not None else "unlimited (until EOS)"}', file=sys.stderr)

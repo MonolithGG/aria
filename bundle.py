@@ -3,6 +3,7 @@ from pathlib import Path
 from dataclasses import dataclass
 import struct
 from models_spec import ROOT, get_spec, resolve_model, detect_family
+from thinking import CAPABILITY_JSON_OFFSET, CAPABILITY_JSON_LIMIT, decode_capability_json, decode_flags
 
 MODES = {4:'q4', 8:'q8', 12:'mixed', 16:'bf16'}
 FAMILIES = {0:'gemma3', 1:'qwen3_5', 2:'pascal'}
@@ -21,6 +22,7 @@ class Bundle:
     vocab: int = 0
     memory: int = 0
     chat: bool = False
+    thinking: dict | None = None
 
     def tokenizer(self, folder=None):
         from tokenizers import Tokenizer
@@ -34,8 +36,14 @@ class Bundle:
         return Tokenizer.from_file(str(source))
 
     def __str__(self):
+        cap = self.thinking or {}
+        if cap.get('supported'):
+            modes = '/'.join(cap.get('modes', []))
+            thinking = f' thinking={modes} (default {cap.get("default")})'
+        else:
+            thinking = ' thinking=no'
         return (f'{self.family} {self.variant}  {self.mode} ctx={self.capacity} portable v2 '
-                f'chat={"yes" if self.chat else "no"} '
+                f'chat={"yes" if self.chat else "no"}{thinking} '
                 f'VRAM >= {self.memory/2**30:.2f} GiB  {self.path}')
 
 def inspect(path):
@@ -73,8 +81,14 @@ def inspect(path):
             lname = path.name.lower()
             chat = (any(tag in lname for tag in ('-it', '_it', 'instruct', 'chat'))
                     or (family == 'qwen3_5' and 'base' not in lname))
+        thinking = None
+        cap_len = h[29]
+        if 0 < cap_len <= CAPABILITY_JSON_LIMIT:
+            thinking = decode_capability_json(raw[CAPABILITY_JSON_OFFSET:CAPABILITY_JSON_OFFSET + cap_len])
+        if thinking is None:
+            thinking = decode_flags(h[28], family, chat)
         return Bundle(path, family, MODES[h[0]], h[13], end, h[14], name, h[17],
-                      index - 2048 + 4 * (h[19] + h[13] + 17), chat=chat)
+                      index - 2048 + 4 * (h[19] + h[13] + 17), chat=chat, thinking=thinking)
 
 def available():
     for root in (ROOT / 'models', ROOT / 'cache'):

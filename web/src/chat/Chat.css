@@ -802,6 +802,89 @@
   color: #cfcfcf;
 }
 
+/* Thinking picker */
+.chat-thinking-picker {
+  position: relative;
+  flex: none;
+}
+.chat-thinking-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  max-width: 190px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #c9c9c9;
+  transition: background 0.16s, color 0.16s;
+}
+.chat-thinking-trigger:hover {
+  background: #ffffff0a;
+  color: #fff;
+}
+.chat-thinking-trigger > svg:first-child {
+  flex: none;
+  color: #8a8a8a;
+}
+.chat-thinking-trigger > svg:last-child {
+  flex: none;
+  color: #777;
+  transition: transform 0.16s;
+}
+.chat-thinking-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.chat-thinking-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 55;
+  min-width: 196px;
+  padding: 6px;
+  border: 1px solid #ffffff16;
+  border-radius: 14px;
+  background: #101010;
+  box-shadow: 0 22px 60px #000d;
+}
+.chat-thinking-menu-head {
+  padding: 8px 8px 4px;
+  font-size: 11px;
+  color: #8a8a8a;
+}
+.chat-thinking-menu-list {
+  display: grid;
+  gap: 1px;
+}
+.chat-thinking-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 8px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #d8d8d8;
+  font-size: 12.5px;
+  text-align: left;
+  transition: background 0.14s, color 0.14s;
+}
+.chat-thinking-option:hover {
+  background: #ffffff0a;
+  color: #fff;
+}
+.chat-thinking-option.is-active {
+  background: #ffffff0e;
+  color: #fff;
+}
+
 /* Banner / loading / empty */
 .chat-banner {
   display: flex;
@@ -1510,6 +1593,17 @@
   min-width: 140px;
   background: #151515;
 }
+.chat-thinking-select {
+  width: 100%;
+  max-width: 220px;
+  background: #151515;
+}
+.chat-setting-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #7f7f7f;
+}
 .chat-settings-note {
   margin: 10px 0 14px;
   font-size: 12px;
@@ -1851,6 +1945,12 @@
     left: 10px;
     width: auto;
     max-height: calc(100dvh - 76px);
+  }
+  .chat-thinking-menu {
+    position: fixed;
+    top: 62px;
+    right: 10px;
+    left: 10px;
   }
 }
 

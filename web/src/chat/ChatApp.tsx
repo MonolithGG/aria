@@ -12,6 +12,7 @@ import {
 import DuneCanvas from '../components/DuneCanvas'
 import Sidebar from './Sidebar'
 import ModelPicker from './ModelPicker'
+import ThinkingPicker from './ThinkingPicker'
 import ContextMonitor from './ContextMonitor'
 import MessageList from './MessageList'
 import Composer from './Composer'
@@ -36,6 +37,7 @@ import {
 } from './api'
 import {
   defaultSettings,
+  resolveThinkingMode,
   type AriaStatus,
   type ChatDetail,
   type ChatSummary,
@@ -50,10 +52,17 @@ import './Chat.css'
 const STORAGE_KEY = 'the-dunas-chat-settings-v1'
 
 function mergeSettings(raw: Partial<Settings> | null | undefined): Settings {
-  const value = raw && typeof raw === 'object' ? raw : {}
+  const value = (raw && typeof raw === 'object' ? raw : {}) as Partial<Settings> & { thinking?: unknown }
+  const thinking = typeof value.thinking === 'string'
+    ? value.thinking
+    : value.thinking === true
+      ? 'on'
+      : 'auto'
   return {
     ...defaultSettings,
     ...value,
+    thinking,
+    preserve_thinking: typeof value.preserve_thinking === 'boolean' ? value.preserve_thinking : null,
     language: value.language === 'en' ? 'en' : 'pt',
   }
 }
@@ -129,11 +138,13 @@ function buildCompletionPrompt(baseMessages: Message[], systemPrompt: string): s
 }
 
 function buildChatMessages(baseMessages: Message[], systemPrompt: string) {
-  const messages: Array<{ role: string; content: string }> = []
+  const messages: Array<{ role: string; content: string; reasoning_content?: string }> = []
   if (systemPrompt.trim()) messages.push({ role: 'system', content: systemPrompt.trim() })
   for (const message of baseMessages) {
     if ((message.role === 'user' || message.role === 'assistant') && message.content.trim()) {
-      messages.push({ role: message.role, content: message.content })
+      const item: { role: string; content: string; reasoning_content?: string } = { role: message.role, content: message.content }
+      if (message.role === 'assistant' && message.reasoning) item.reasoning_content = message.reasoning
+      messages.push(item)
     }
   }
   return messages
@@ -182,14 +193,25 @@ export default function ChatApp() {
   }, [chats, search])
 
   const capacity = activeModel?.context_length ?? 8192
+  const effectiveThinking = useMemo(
+    () => resolveThinkingMode(settings.thinking, activeModel),
+    [settings.thinking, activeModel],
+  )
+  const preserveThinking = settings.preserve_thinking ?? activeModel?.thinking?.preserve_default ?? false
+  const includeReasoningInContext = Boolean(activeModel?.thinking?.preserve && preserveThinking)
   const conversationTokens = useMemo(() => {
     if (lastUsage) return lastUsage.total_tokens
     const parts = messages
       .filter((message) => message.role === 'user' || message.role === 'assistant')
-      .map((message) => message.content)
+      .map((message) => {
+        if (includeReasoningInContext && message.role === 'assistant' && message.reasoning) {
+          return message.content + '\n' + message.reasoning
+        }
+        return message.content
+      })
     if (settings.system_prompt.trim()) parts.unshift(settings.system_prompt)
     return estimateTokens(parts.join('\n'))
-  }, [lastUsage, messages, settings.system_prompt])
+  }, [lastUsage, messages, settings.system_prompt, includeReasoningInContext])
   const draftTokens = estimateTokens(composer)
   const monitorUsed = Math.min(capacity, conversationTokens + draftTokens)
   const contextPercent = capacity > 0 ? (monitorUsed / capacity) * 100 : 0
@@ -429,6 +451,13 @@ export default function ChatApp() {
     }
   }
 
+  function handleThinking(mode: string) {
+    const next = mergeSettings({ ...settings, thinking: mode })
+    setSettings(next)
+    persistLocalSettings(next)
+    saveSettings({ thinking: mode }).catch(() => showToast(t('errorSettingsSave'), 'error'))
+  }
+
   async function handleSelectModel(model: ModelInfo) {
     if (streaming) {
       showToast(t('switchModelBusy'), 'error')
@@ -494,10 +523,27 @@ export default function ChatApp() {
     if (settings.max_tokens > 0) generation.max_tokens = settings.max_tokens
 
     try {
+      const chatPayload: Record<string, unknown> = {
+        ...generation,
+        messages: buildChatMessages(baseMessages, settings.system_prompt),
+      }
+      const thinkingCap = model.thinking
+      if (thinkingCap?.supported) {
+        const mode = resolveThinkingMode(settings.thinking, model)
+        if (mode === 'off') {
+          chatPayload.enable_thinking = false
+        } else if (thinkingCap.efforts?.includes(mode)) {
+          chatPayload.enable_thinking = true
+          chatPayload.reasoning_effort = mode
+        } else {
+          chatPayload.enable_thinking = true
+        }
+        if (thinkingCap.preserve && settings.preserve_thinking !== null) chatPayload.preserve_thinking = settings.preserve_thinking
+      }
       const result = await infer(
         model.chat ? '/api/infer/chat' : '/api/infer/completion',
         model.chat
-          ? { ...generation, messages: buildChatMessages(baseMessages, settings.system_prompt), enable_thinking: settings.thinking }
+          ? chatPayload
           : { ...generation, prompt: buildCompletionPrompt(baseMessages, settings.system_prompt) },
         {
           onDelta: (piece) => {
@@ -523,7 +569,10 @@ export default function ChatApp() {
       usage = result.usage ?? usage
       timings = result.timings ?? timings
       finishReason = result.finishReason
-      const meta: MessageMeta = { usage, timings, finish_reason: finishReason, model_id: model.id }
+      const meta: MessageMeta = {
+        usage, timings, finish_reason: finishReason, model_id: model.id,
+        thinking: model.thinking?.supported ? resolveThinkingMode(settings.thinking, model) : undefined,
+      }
       let savedMessage: Message = { ...placeholder, content, reasoning: reasoning || null, meta }
       try {
         const saved = await addMessage(chatId, {
@@ -807,6 +856,12 @@ export default function ChatApp() {
               switching={switching}
               busy={streaming}
               onSelect={handleSelectModel}
+              t={t}
+            />
+            <ThinkingPicker
+              model={activeModel}
+              value={effectiveThinking}
+              onChange={handleThinking}
               t={t}
             />
             {currentChat && messages.length > 0 && (

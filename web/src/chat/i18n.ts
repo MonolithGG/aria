@@ -112,8 +112,19 @@ const pt = {
   systemPrompt: 'Prompt do sistema',
   systemPromptDesc: 'Instrução opcional enviada antes da conversa em modelos de chat.',
   systemPromptPlaceholder: 'Ex.: Responda de forma curta e objetiva.',
-  thinking: 'Modo raciocínio (Qwen3.5)',
-  thinkingDesc: 'Ativa o bloco <think> do template do Qwen3.5, quando suportado pelo modelo.',
+  thinking: 'Raciocínio',
+  thinkingDesc: 'Controla o modo de raciocínio do modelo ativo.',
+  thinkingOff: 'Desligado',
+  thinkingOn: 'Ligado',
+  thinkingMinimal: 'Mínimo',
+  thinkingLow: 'Baixo',
+  thinkingMedium: 'Médio',
+  thinkingHigh: 'Alto',
+  thinkingXHigh: 'Muito alto',
+  thinkingMax: 'Máximo',
+  thinkingUnsupported: 'Este modelo não suporta modos de raciocínio.',
+  preserveThinking: 'Preservar raciocínio no histórico',
+  preserveThinkingDesc: 'Mantém o raciocínio das mensagens anteriores quando o modelo suporta.',
   contextSettings: 'Contexto',
   contextWarn: 'Alerta de contexto',
   contextWarnDesc: 'Mostra um aviso quando o uso passar deste percentual da janela.',
@@ -180,6 +191,7 @@ const pt = {
   retryModel: 'Tentar carregar novamente',
   connectionRestored: 'Conexão restabelecida',
   assistantEmpty: 'A Aria ainda não respondeu.',
+  reasoningOnly: 'A resposta terminou durante o raciocínio (limite de tokens).',
   warning: 'Aviso',
   noSystemPrompt: 'Sem prompt de sistema',
   selectModelTitle: 'Escolha um modelo',
@@ -302,8 +314,19 @@ const en: Record<keyof typeof pt, string> = {
   systemPrompt: 'System prompt',
   systemPromptDesc: 'Optional instruction sent before the conversation in chat models.',
   systemPromptPlaceholder: 'E.g. Answer briefly and directly.',
-  thinking: 'Reasoning mode (Qwen3.5)',
-  thinkingDesc: 'Enables the Qwen3.5 template <think> block when supported by the model.',
+  thinking: 'Thinking',
+  thinkingDesc: 'Controls the active model reasoning mode.',
+  thinkingOff: 'Off',
+  thinkingOn: 'On',
+  thinkingMinimal: 'Minimal',
+  thinkingLow: 'Low',
+  thinkingMedium: 'Medium',
+  thinkingHigh: 'High',
+  thinkingXHigh: 'Extra high',
+  thinkingMax: 'Max',
+  thinkingUnsupported: 'This model does not support thinking modes.',
+  preserveThinking: 'Preserve reasoning in history',
+  preserveThinkingDesc: 'Keeps earlier reasoning blocks when supported by the model.',
   contextSettings: 'Context',
   contextWarn: 'Context warning',
   contextWarnDesc: 'Warn when usage passes this percentage of the window.',
@@ -370,6 +393,7 @@ const en: Record<keyof typeof pt, string> = {
   retryModel: 'Try loading again',
   connectionRestored: 'Connection restored',
   assistantEmpty: 'Aria has not replied yet.',
+  reasoningOnly: 'The reply ended during reasoning (token limit).',
   warning: 'Warning',
   noSystemPrompt: 'No system prompt',
   selectModelTitle: 'Choose a model',
@@ -384,6 +408,21 @@ export type I18nKey = keyof typeof pt
 export type Translate = (key: I18nKey, vars?: Record<string, string | number>) => string
 
 export const dictionaries: Record<Language, Record<I18nKey, string>> = { pt, en }
+
+const THINKING_KEYS: Record<string, I18nKey> = {
+  off: 'thinkingOff',
+  on: 'thinkingOn',
+  minimal: 'thinkingMinimal',
+  low: 'thinkingLow',
+  medium: 'thinkingMedium',
+  high: 'thinkingHigh',
+  xhigh: 'thinkingXHigh',
+  max: 'thinkingMax',
+}
+
+export function thinkingModeKey(mode: string): I18nKey {
+  return THINKING_KEYS[mode] ?? 'thinkingOff'
+}
 
 export function makeTranslator(language: Language): Translate {
   const dictionary = dictionaries[language] ?? dictionaries.pt

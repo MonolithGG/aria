@@ -145,6 +145,7 @@ Start a local OpenAI-compatible HTTP server (zero extra dependencies) with `--se
 
 ```powershell
 python aria.py serve qwen.aria
+python aria.py serve qwen.aria --port 8080 --thinking low
 python aria.py serve qwen.aria --port 8080 --no-think
 python aria.py serve models/pascal-mini-base-bf16-ctx8192.aria --port 8000
 python aria.py serve gemma.aria --port 8000 --api-key my-secret
@@ -154,12 +155,31 @@ The server is **capability-aware**:
 
 - **Completion-only / base models** (Pascal Mini Base, Gemma 3 base) expose only `POST /v1/completions`; `POST /v1/chat/completions` returns HTTP 400 explaining to use `/v1/completions`.
 - **Chat-capable packs** (Qwen3.5 instruct, Gemma 3 IT) expose both `/v1/chat/completions` and `/v1/completions`.
-- `GET /health` and `GET /v1/models` report `chat`, `model_kind` (`chat`/`completion`), `capabilities` and `endpoints`.
+- `GET /health` and `GET /v1/models` report `chat`, `model_kind` (`chat`/`completion`), `capabilities`, `endpoints` and `thinking`.
 - Capability comes from the pack header (detected from the source tokenizer chat template at pack time); `--chat` / `--no-chat` override it at launch.
+
+### Thinking / reasoning modes
+
+Models advertise thinking controls through their chat template (`tokenizer_config.json` → `chat_template`, or a sibling `chat_template.jinja`):
+
+- `enable_thinking` — boolean toggle; some templates reject `false` (e.g. Qwen3.8 MoE raises "Disabling thinking is not supported").
+- `reasoning_effort` — native effort levels, e.g. Qwen3.8 supports `low`/`medium`/`xhigh` (default `xhigh`).
+- `preserve_thinking` — whether historical assistant reasoning is kept in prompts; Qwen3.8 defaults to true, Qwen3.6 defaults to false.
+
+At pack time Aria inspects the template statically and (when Jinja2 is installed) renders it with candidate settings to record the exact levels, default, off support, preserve default and reasoning instructions in the pack header (word 28 flags + word 29/offset 128 capability JSON). Legacy packs without metadata fall back to the family default: Qwen3.5 gets Aria's standard `off`/`low`/`medium`/`high` effort levels (toggle-only templates receive reasoning-effort instructions), while Gemma 3 and Pascal expose no thinking modes.
+
+`GET /health`, `GET /v1/models` and the chat `/api/models` include a `thinking` object:
+
+```json
+{"supported": true, "modes": ["off", "low", "medium", "high"], "default": "off",
+ "efforts": ["low", "medium", "high"], "preserve": false, "preserve_default": false}
+```
+
+`POST /v1/chat/completions` accepts `reasoning_effort` (`none`/`off`/`low`/`medium`/`high`/`xhigh`/`max`; unsupported levels are mapped to the nearest supported level or rejected), `enable_thinking` (boolean), `thinking`, `preserve_thinking`, or the same keys inside `chat_template_kwargs`. Requests for thinking on a model that does not support it return HTTP 400. Responses include `thinking` (`mode`, `enabled`, `effort`, `preserve`); streaming routes reasoning into `delta.reasoning_content` and the final answer into `delta.content`. CLI defaults: `--thinking MODE`, `--reasoning-effort LEVEL`, `--preserve-thinking` / `--no-preserve-thinking`, `--no-think`.
 
 | Endpoint | Description |
 | --- | --- |
-| `POST /v1/chat/completions` | Chat-capable packs only. Multi-turn chat completions (`system`/`user`/`assistant`), SSE `stream: true`, `max_tokens`/`max_completion_tokens`/`max_output_tokens`, `stop`, `temperature`, `repetition_penalty`, `min_p`, `seed`, `enable_thinking`, `usage`, and `timings`. |
+| `POST /v1/chat/completions` | Chat-capable packs only. Multi-turn chat completions (`system`/`user`/`assistant`), SSE `stream: true`, `max_tokens`/`max_completion_tokens`/`max_output_tokens`, `stop`, `temperature`, `repetition_penalty`, `min_p`, `seed`, `enable_thinking`, `reasoning_effort`, `preserve_thinking`, `chat_template_kwargs`, `usage`, `timings` and `thinking`. |
 | `POST /v1/completions` | Text completions for every model (sync and SSE streaming). |
 | `GET /v1/models` | Lists the loaded model, context length and capabilities. |
 | `GET /health` | Health check with model, family, precision mode, context length, capabilities and GPU info. |
@@ -207,7 +227,7 @@ The prebuilt frontend is committed in `web/dist`; to rebuild after editing `web/
 | `POST /api/infer/chat`, `POST /api/infer/completion` | Streaming proxy to the active Aria pack |
 | `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/completions` | Proxied OpenAI-compatible API for the active pack |
 
-The chat UI includes persistent chats, context monitor, model selector, settings (language PT-BR/EN, generation, context warning, data export/clear), streaming with timings, reasoning blocks, Markdown/code blocks, rename/pin/delete/regenerate and completion-only base model mode.
+The chat UI includes persistent chats, context monitor, model selector, a capability-aware thinking selector (off/low/medium/high or the model's native effort levels such as low/medium/xhigh; hidden when the model has no thinking modes), settings (language PT-BR/EN, generation, thinking mode, preserve reasoning when supported, context warning, data export/clear), streaming with timings, reasoning blocks, Markdown/code blocks, rename/pin/delete/regenerate and completion-only base model mode.
 
 ---
 

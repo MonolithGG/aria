@@ -10,6 +10,7 @@ from pathlib import Path
 import argparse, atexit, http.client, json, mimetypes, os, re, sqlite3, struct, subprocess, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+from thinking import decode_flags
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_DB = ROOT / 'data' / 'aria-chat.db'
@@ -73,6 +74,7 @@ def inspect_pack(path: Path):
         base = re.sub(r'-(q4|q8|mixed|bf16)(?:-ctx\d+)?$', '', stem)
         model_label = LABELS.get(base, base.replace('-', ' '))
         label = f'{model_label} · {mode}'
+        thinking = decode_flags(h[28], family, chat)
         return {
             'id': path.name,
             'filename': path.name,
@@ -87,6 +89,7 @@ def inspect_pack(path: Path):
             'chat': chat,
             'model_kind': 'chat' if chat else 'completion',
             'capabilities': ['completions'] + (['chat.completions'] if chat else []),
+            'thinking': thinking,
             'size_bytes': path.stat().st_size,
             'size_mb': round(path.stat().st_size / (1024 * 1024), 1),
         }

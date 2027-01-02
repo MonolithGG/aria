@@ -5,6 +5,8 @@ from tokenizers import Tokenizer
 from models_spec.profiles import profile, write_graph
 from bundle import inspect, MODES, LIMIT
 from models_spec import ROOT, resolve_model, detect_family, get_spec
+from thinking import (detect_template_thinking, default_capability, encode_flags,
+                      encode_capability_json, no_thinking, CAPABILITY_JSON_OFFSET)
 
 def detect_chat(src, tokenizer=None):
     """Detect whether the local tokenizer carries a chat template."""
@@ -22,6 +24,42 @@ def detect_chat(src, tokenizer=None):
             return bool(cfg.get('chat_template'))
     name = src.name.lower()
     return any(tag in name for tag in ('-it', '_it', 'instruct', '-chat', '_chat'))
+
+def detect_thinking(src, tokenizer=None, family=None, chat=True):
+    """Detect thinking capability from the model's chat template files."""
+    if not chat:
+        return no_thinking()
+    roots = [src]
+    if tokenizer:
+        roots.append(Path(tokenizer).parent)
+    seen = set()
+    for root in roots:
+        for rel in ('tokenizer_config.json', 'chat_template.jinja', 'chat_template.j2', 'chat_template.txt'):
+            path = root / rel
+            key = str(path.resolve()) if path.exists() else str(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            if not path.is_file():
+                continue
+            try:
+                text = path.read_text(encoding='utf8')
+            except OSError:
+                continue
+            if rel == 'tokenizer_config.json':
+                try:
+                    cfg = json.loads(text)
+                except ValueError:
+                    continue
+                template = cfg.get('chat_template')
+                if isinstance(template, list):
+                    template = '\n'.join(str(item.get('template', '')) for item in template if isinstance(item, dict))
+                if template:
+                    return detect_template_thinking(template)
+            else:
+                if text.strip():
+                    return detect_template_thinking(text)
+    return default_capability(family, chat)
 
 def pack(source, mode=None, capacity=None, output=None, tokenizer=None, force=False, chat=None):
     src = resolve_model(source)
@@ -42,6 +80,9 @@ def pack(source, mode=None, capacity=None, output=None, tokenizer=None, force=Fa
     data = tok.read_bytes()
     Tokenizer.from_buffer(data)
     chat_capable = detect_chat(src, tokenizer) if chat is None else bool(chat)
+    thinking_cap = detect_thinking(src, tokenizer, family, chat_capable)
+    thinking_flags = encode_flags(thinking_cap)
+    thinking_json = encode_capability_json(thinking_cap)
     suffix = '' if cap == spec.CAPACITY else f'-ctx{cap}'
     dst = Path(output) if output else ROOT / 'models' / f'{src.name}-{mode}{suffix}.aria'
     dst = dst.expanduser().resolve()
@@ -57,6 +98,13 @@ def pack(source, mode=None, capacity=None, output=None, tokenizer=None, force=Fa
             f.seek(48)
             # Words 12-15: format version, context, tokenizer bytes, chat capability (1=base, 2=chat).
             f.write(struct.pack('<IIII', 2, cap, len(data), 2 if chat_capable else 1))
+            # Word 28: thinking capability flags (0 = legacy inference by family).
+            # Word 29: byte length of the capability JSON stored at offset 128.
+            f.seek(28 * 4)
+            f.write(struct.pack('<II', thinking_flags, len(thinking_json)))
+            if thinking_json:
+                f.seek(CAPABILITY_JSON_OFFSET)
+                f.write(thinking_json)
             f.seek(0, os.SEEK_END)
             f.write(data)
         info = inspect(work)

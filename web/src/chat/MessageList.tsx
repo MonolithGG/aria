@@ -50,7 +50,7 @@ function MessageItem({
       )}
       <div className="chat-message-body">
         {isAssistant && message.reasoning && settings.showReasoning && (
-          <details className="chat-reasoning" open={isStreamingHere && !message.content}>
+          <details className="chat-reasoning" open={!message.content && Boolean(message.reasoning)}>
             <summary>{t('reasoning')}</summary>
             <div className="chat-reasoning-body">{message.reasoning}</div>
           </details>
@@ -64,7 +64,7 @@ function MessageItem({
                   <span /><span /><span />
                 </div>
               ) : (
-                <p className="chat-muted-text">{t('assistantEmpty')}</p>
+                <p className="chat-muted-text">{message.reasoning ? t('reasoningOnly') : t('assistantEmpty')}</p>
               )}
               {isStreamingHere && message.content && <span className="chat-cursor" aria-hidden="true" />}
             </>

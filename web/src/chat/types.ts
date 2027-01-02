@@ -12,6 +12,15 @@ export type Timings = {
   decode_tps?: number
 }
 
+export type ThinkingCapability = {
+  supported: boolean
+  modes: string[]
+  default: string | null
+  efforts: string[]
+  preserve: boolean
+  preserve_default?: boolean
+}
+
 export type ModelInfo = {
   id: string
   filename: string
@@ -25,6 +34,7 @@ export type ModelInfo = {
   chat: boolean
   model_kind: 'chat' | 'completion'
   capabilities: string[]
+  thinking?: ThinkingCapability
   size_bytes: number
   size_mb: number
 }
@@ -43,6 +53,7 @@ export type MessageMeta = {
   timings?: Timings
   finish_reason?: string
   model_id?: string
+  thinking?: string
   aborted?: boolean
   error?: string
 }
@@ -87,7 +98,8 @@ export type Settings = {
   repetition_window: number
   max_tokens: number
   system_prompt: string
-  thinking: boolean
+  thinking: string
+  preserve_thinking: boolean | null
   context_warn: number
 }
 
@@ -102,8 +114,29 @@ export const defaultSettings: Settings = {
   min_p: 0.05,
   repetition_penalty: 1.15,
   repetition_window: 64,
-  max_tokens: 512,
+  max_tokens: 1024,
   system_prompt: '',
-  thinking: false,
+  thinking: 'auto',
+  preserve_thinking: null,
   context_warn: 80,
+}
+
+export function resolveThinkingMode(setting: string | boolean | null | undefined, model: ModelInfo | null | undefined): string {
+  const cap = model?.thinking
+  if (!cap || !cap.supported) return 'off'
+  const modes = cap.modes ?? []
+  if (!modes.length) return 'off'
+  const value = typeof setting === 'string' ? setting : setting ? 'on' : 'auto'
+  if (modes.includes(value)) return value
+  if (value === 'on') {
+    if (modes.includes('on')) return 'on'
+    const efforts = cap.efforts ?? []
+    if (efforts.length) {
+      if (cap.default && efforts.includes(cap.default)) return cap.default
+      return efforts.includes('medium') ? 'medium' : efforts[Math.floor(efforts.length / 2)]
+    }
+  }
+  if (value === 'off') return 'off'
+  if (cap.default && modes.includes(cap.default)) return cap.default
+  return modes.includes('off') ? 'off' : modes[0]
 }
