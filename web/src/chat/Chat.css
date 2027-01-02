@@ -174,7 +174,6 @@
   padding: 18px 10px 12px;
   gap: 6px;
   background: #070707;
-  border-right: 1px solid var(--chat-line);
 }
 
 .chat-sidebar-top {
@@ -235,11 +234,10 @@
   height: 34px;
   padding: 0 8px;
   border: 0;
-  border: 1px solid #ffffff12;
   border-radius: 8px;
   background: #0d0d0d;
   color: #777;
-  transition: background 0.16s, border-color 0.16s;
+  transition: background 0.16s;
 }
 .chat-search:focus-within {
   background: #121212;
@@ -1327,15 +1325,13 @@
   align-items: center;
   gap: 8px;
   padding: 8px 8px 8px 16px;
-  border: 1px solid #ffffff24;
+  border: 0;
   border-radius: 26px;
   background: #101010;
-  transition: background 0.16s, border-color 0.16s, box-shadow 0.16s;
+  transition: background 0.16s;
 }
 .chat-composer:focus-within {
-  background: #131313;
-  border-color: #ffffff45;
-  box-shadow: 0 0 0 3px #ffffff0a;
+  background: #151515;
 }
 .chat-composer.is-disabled {
   opacity: 0.6;
