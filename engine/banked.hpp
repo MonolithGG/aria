@@ -1,5 +1,10 @@
 #pragma once
 #include "common.hpp"
+#include <condition_variable>
+#include <filesystem>
+#include <mutex>
+#include <thread>
+#include <unordered_set>
 
 namespace aria {
 // v2 weights and fixed dispatch records are produced by models_spec/shared/graph.py.
@@ -11,7 +16,7 @@ class BankedEngine final : public ModelEngine {
     std::vector<Buffer> banks;
     Buffer state, control, ckpt;
     Plan prefill, preBatch, decode, decBatch;
-    Plan prefillB, saveState, loadState;
+    Plan prefillB, prefillB4, saveState, loadState;
     bool useBatch=false, hasCkpt=false, refineOn=true;
     u32 stateWords=0;
     u32 capacity, vocab, batch;
@@ -108,18 +113,94 @@ public:
         check(required<=gpu.info().vram,"GPU memory insufficient. Need at least "+
               std::to_string((required+1048575)>>20)+" MiB, available physical "+
               std::to_string(gpu.info().vram>>20)+" MiB. No CPU offload.");
-        uint64_t cursor=2048;
-        for(auto bytes:sizes){
-            check(bytes && bytes%4==0 && bytes<=512u*1024*1024 && cursor+bytes<=index,"Invalid bank");
-            auto data=load_slice(f,cursor,bytes/4);
-            banks.push_back(gpu.allocate(bytes/4));
-            banks.back().write(data);
-            cursor+=bytes;
+        {
+            constexpr u32 chunkWords=4u<<20; // 16 MiB ping-pong -> 32 MiB host RAM, zero-init free, overlaps disk+DMA
+            struct Chunk { u32 bank, wordOff, words; };
+            std::vector<Chunk> chunks;
+            banks.reserve(nb);
+            uint64_t cursor=2048;
+            for(u32 bi=0;bi<nb;bi++){
+                u32 bytes=sizes[bi];
+                check(bytes && bytes%4==0 && bytes<=512u*1024*1024 && cursor+bytes<=index,"Invalid bank");
+                u32 totalWords=bytes/4;
+                banks.push_back(gpu.allocate(totalWords));
+                for(u32 off=0;off<totalWords;off+=chunkWords)
+                    chunks.push_back({bi,off,std::min(chunkWords,totalWords-off)});
+                cursor+=bytes;
+            }
+            check(cursor==index,"Weight bank length mismatch");
+            u32 bufWords=0;
+            for(auto& c:chunks) bufWords=std::max(bufWords,c.words);
+            std::unique_ptr<float[]> bufs[2]={
+                std::make_unique_for_overwrite<float[]>(bufWords),
+                std::make_unique_for_overwrite<float[]>(bufWords)
+            };
+            std::mutex mtx;
+            std::condition_variable cv;
+            bool slotReady[2]={false,false}, slotBusy[2]={false,false};
+            bool readFailed=false, abortRead=false;
+            std::thread reader([&](){
+                try {
+                    f.seekg(static_cast<std::streamoff>(2048),std::ios::beg);
+                    for(size_t k=0;k<chunks.size();k++){
+                        int s=int(k&1);
+                        {
+                            std::unique_lock<std::mutex> lk(mtx);
+                            cv.wait(lk,[&]{ return !slotBusy[s] || abortRead; });
+                            if(abortRead) return;
+                        }
+                        if(!f.read(reinterpret_cast<char*>(bufs[s].get()),static_cast<std::streamsize>(size_t(chunks[k].words)*4))){
+                            std::lock_guard<std::mutex> lk(mtx);
+                            readFailed=true; slotReady[s]=true;
+                            cv.notify_all();
+                            return;
+                        }
+                        {
+                            std::lock_guard<std::mutex> lk(mtx);
+                            slotReady[s]=true; slotBusy[s]=true;
+                        }
+                        cv.notify_all();
+                    }
+                } catch(...) {
+                    std::lock_guard<std::mutex> lk(mtx);
+                    readFailed=true; slotReady[0]=slotReady[1]=true;
+                    cv.notify_all();
+                }
+            });
+            try {
+                for(size_t k=0;k<chunks.size();k++){
+                    int s=int(k&1);
+                    bool fail=false;
+                    {
+                        std::unique_lock<std::mutex> lk(mtx);
+                        cv.wait(lk,[&]{ return slotReady[s] || readFailed; });
+                        fail=readFailed; slotReady[s]=false;
+                    }
+                    check(!fail,"Short bank read");
+                    banks[chunks[k].bank].write(std::span<const float>(bufs[s].get(),chunks[k].words),chunks[k].wordOff);
+                    {
+                        std::lock_guard<std::mutex> lk(mtx);
+                        slotBusy[s]=false;
+                    }
+                    cv.notify_all();
+                }
+            } catch(...) {
+                { std::lock_guard<std::mutex> lk(mtx); abortRead=true; }
+                cv.notify_all();
+                if(reader.joinable()) reader.join();
+                throw;
+            }
+            reader.join();
         }
-        check(cursor==index,"Weight bank length mismatch");
         state=gpu.allocate(words+scratchWords);
         control=gpu.allocate(u32(io.size()));
         if(ckptWords) ckpt=gpu.allocate(ckptWords);
+        std::unordered_set<std::string> availSpv;
+        for(const auto& entry:std::filesystem::directory_iterator("bin/shared")){
+            if(entry.is_regular_file() && entry.path().extension()==".spv")
+                availSpv.insert(entry.path().stem().string());
+        }
+        auto hasSpv=[&](const std::string& n){ return availSpv.find(n)!=availSpv.end(); };
         std::unordered_map<std::string,std::vector<u32>> code;
         auto loadSpv=[&](std::unordered_map<std::string,std::vector<u32>>& cache,const std::string& name)->std::vector<u32>&{
             auto it=cache.find(name);
@@ -129,48 +210,113 @@ public:
         auto ropeName=[&](const char* base,const std::array<u32,19>& r){
             if(r[12]==0) return std::string(base);
             std::string n=std::string(base)+"_d"+std::to_string(r[6])+"_r"+std::to_string(r[7])+"_a"+std::to_string(r[8]);
-            if(std::ifstream("bin/shared/"+n+".spv")) return n;
+            if(hasSpv(n)) return n;
             return std::string(base);
         };
         auto resolve=[&](const char* base,u32 lanes,u32 width,bool allowE4,u32 rows_group=0){
             std::string name=shaderName(base,lanes);
-            if(rows_group>1 && width==1536 || rows_group>1 && width==4096 || rows_group>1 && width==768){
+            if(rows_group>1 && (width==1536 || width==4096 || width==768)){
                 std::string multi=name+"_w"+std::to_string(width)+"_r"+std::to_string(rows_group);
-                if(std::ifstream("bin/shared/"+multi+".spv")) return multi;
+                if(hasSpv(multi)) return multi;
             }
             if(allowE4 && (width==640||width==6144) && lanes!=0){
                 std::string e4=name+"_w"+std::to_string(width)+"_e4";
-                if(std::ifstream("bin/shared/"+e4+".spv")) return e4;
+                if(hasSpv(e4)) return e4;
             }
             if(width==640||width==1024||width==2048||width==6144||width==1536||width==4096||width==768||width==1408){
                 std::string specialized=name+"_w"+std::to_string(width);
-                if(std::ifstream("bin/shared/"+specialized+".spv")) name=specialized;
+                if(hasSpv(specialized)) name=specialized;
             }
             return name;
         };
         std::vector<Plan> steps;
+        u32 bodySteps=0;
         for(u32 i=0;i<nc;i++){
             auto& r=records[i];
             u32 op=r[0],x=r[2],y=1;
             check(op<std::size(shaders) && r[1]<nb && x && x<=262208,"Invalid dispatch record");
-            if(op==17 && !refine && r[7]==0) continue;
-            while(x>65535 && x%2==0){x/=2;y*=2;}
+            if(op==17 && !refine && r[7]==0){
+                if(i+1==body) bodySteps=u32(steps.size());
+                continue;
+            }
+            if(op==11 && r[4]==16 && r[8]!=0 && r[9]!=0 && r[7]%64u==0){
+                auto pc=std::span<const u32>(r).subspan(3);
+                steps.push_back(gpu.spirv(loadSpv(code,"deltaconv"),banks[r[1]],state,control,r[7]/64u,1,pc));
+                steps.push_back(gpu.spirv(loadSpv(code,"deltarec"),banks[r[1]],state,control,128u,1,pc));
+                steps.push_back(gpu.spirv(loadSpv(code,"deltanorm"),banks[r[1]],state,control,16u,1,pc));
+                if(i+1==body) bodySteps=u32(steps.size());
+                continue;
+            }
             std::string name;
-            u32 rg=(op>=3&&op<=5&&r[8]==0)?r[10]:0;
-            if(laned(op)) name=resolve(shaders[op],r[18],r[5],true,rg);
-            else if(op==1) name=resolve(shaders[op],0,r[4],false);
-            else if(op==24) name=resolve(shaders[op],0,r[5],false);
-            else if(op==7) name=ropeName(shaders[op],r);
-            else if(op==8){ std::string s=std::string("attention_d")+std::to_string(r[5]); name=std::ifstream("bin/shared/"+s+".spv")?s:std::string(shaders[op]); }
-            else if(op==9){ std::string s=std::string("merge_a")+std::to_string(r[4]); name=std::ifstream("bin/shared/"+s+".spv")?s:std::string(shaders[op]); }
-            else name=shaders[op];
+            if(op==5 && r[8]==0 && r[9]>0 && r[5]%128u==0){
+                u32 width=r[5], rows=r[9];
+                bool rs=(r[16]!=0u);
+                if(width==640u && rs){
+                    x=(rows+3u)/4u; y=1; name="mvd4s_w640";
+                }else if(width==640u){
+                    x=(rows+3u)/4u; y=1; name="mvd1_4_16_e8";
+                }else if(width%1024u==0 && rows<2048u){
+                    x=rows; y=1; name=rs?"mvd1_4s_64_e16":"mvd1_4_64_e16";
+                }else{
+                    u32 lanes=(width%512u==0)?(rows>=32768u?32u:64u):((width%256u==0)?32u:16u);
+                    u32 rpt=(lanes==64u)?(rows>=2048u?4u:2u):(rows>=4096u?4u:2u);
+                    u32 per=(64u/lanes)*rpt;
+                    x=(rows+per-1u)/per; y=1;
+                    name="mvd4"+std::string(rs?"s_":"_")+std::to_string(lanes)+"_r"+std::to_string(rpt);
+                }
+            }else if((op==3||op==4) && r[8]==0 && r[9]>0 && (r[5]==640u || r[5]==6144u)){
+                // BF16/Q8: use mvd1 where it strictly beats legacy (w640 lm_head/dense and w6144 replacing _e4).
+                u32 bits=(op==3?16u:8u), width=r[5], rows=r[9];
+                u32 lanes=(width==6144u)?64u:32u, elems=(width==6144u)?16u:4u;
+                u32 per=64u/lanes;
+                x=(rows+per-1u)/per; y=1;
+                name="mvd1_"+std::to_string(bits)+"_"+std::to_string(lanes)+"_e"+std::to_string(elems);
+                std::string fw=name+"_w"+std::to_string(width);
+                if(hasSpv(fw)) name=fw;
+            }else if(op==20 && r[8]>0 && r[5]%128u==0){
+                u32 width=r[5], rows=r[8];
+                if(width==640u){
+                    x=(rows+3u)/4u; y=1; name="upd1_4_16_e8";
+                }else{
+                    u32 lanes=(width%512u==0)?(rows>=4096u?32u:64u):((width%256u==0)?32u:16u);
+                    u32 per=(64u/lanes)*2u;
+                    x=(rows+per-1u)/per; y=1;
+                    name="upd4_"+std::to_string(lanes);
+                }
+            }else if(op==23 && r[16]>0 && r[5]%128u==0){
+                u32 width=r[5], rows=r[16];
+                if(width==640u){
+                    x=(rows+3u)/4u; y=1; name="splitd1_4_16_e8";
+                }else{
+                    u32 lanes=(width%512u==0)?64u:((width%256u==0)?32u:16u);
+                    u32 rpt=(lanes==16u)?2u:(rows>=2048u?4u:2u);
+                    u32 per=(64u/lanes)*rpt;
+                    x=(rows+per-1u)/per; y=1;
+                    name="splitd4_"+std::to_string(lanes)+"_r"+std::to_string(rpt);
+                }
+            }else if(op==28 && r[5]%256u==0 && r[8]>0 && r[13]>0){
+                x=(r[8]+3u)/4u; y=r[13]; name="moeupd4";
+            }else if(op==31 && r[5]%128u==0 && r[8]>0){
+                x=(r[8]+7u)/8u; y=1; name="moedownd4";
+            }else{
+                u32 rg=(op>=3&&op<=5&&r[8]==0)?r[10]:0;
+                if(laned(op)) name=resolve(shaders[op],r[18],r[5],true,rg);
+                else if(op==1) name=resolve(shaders[op],0,r[4],false);
+                else if(op==24) name=resolve(shaders[op],0,r[5],false);
+                else if(op==7) name=ropeName(shaders[op],r);
+                else if(op==8){ std::string s=std::string("attention_d")+std::to_string(r[5]); name=hasSpv(s)?s:std::string(shaders[op]); }
+                else if(op==9){ std::string s=std::string("merge_a")+std::to_string(r[4]); name=hasSpv(s)?s:std::string(shaders[op]); }
+                else name=shaders[op];
+            }
+            while(x>65535 && x%2==0){x/=2;y*=2;}
             auto& spv=loadSpv(code,name);
             steps.push_back(gpu.spirv(spv,banks[r[1]],state,control,x,y,std::span<const u32>(r).subspan(3)));
+            if(i+1==body) bodySteps=u32(steps.size());
         }
         auto advance=steps.back();
         steps.pop_back();
         decode=gpu.sequence(steps);
-        steps.resize(body);
+        steps.resize(bodySteps);
         steps.push_back(advance);
         prefill=gpu.sequence(steps);
         preBatch=gpu.sequence(std::vector<Plan>(8,prefill));
@@ -181,29 +327,56 @@ public:
             for(u32 i=0;i<body;i++){
                 auto& r=records[i];
                 u32 op=r[0];
+                if(op==11 && r[4]==16 && r[8]!=0 && r[9]!=0 && r[7]%64u==0){
+                    auto pc=std::span<const u32>(r).subspan(3);
+                    stepsB.push_back(gpu.spirv(loadSpv(codeB,"deltaconvb"),banks[r[1]],state,control,r[7]/64u,1,pc));
+                    stepsB.push_back(gpu.spirv(loadSpv(codeB,"deltarecb"),banks[r[1]],state,control,128u,1,pc));
+                    stepsB.push_back(gpu.spirv(loadSpv(codeB,"deltanormb"),banks[r[1]],state,control,16u,8,pc));
+                    continue;
+                }
                 std::string name;
-                if(laned(op)) name=resolve(bshaders[op],r[18],r[5],true);
-                else if(op==1) name=resolve(bshaders[op],0,r[4],false);
-                else if(op==24) name=resolve(bshaders[op],0,r[5],false);
-                else if(op==7) name=ropeName(bshaders[op],r);
-                else if(op==8){ std::string s=std::string("attentionb_d")+std::to_string(r[5]); name=std::ifstream("bin/shared/"+s+".spv")?s:std::string(bshaders[op]); }
-                else if(op==9){ std::string s=std::string("mergeb_a")+std::to_string(r[4]); name=std::ifstream("bin/shared/"+s+".spv")?s:std::string(bshaders[op]); }
-                else name=bshaders[op];
+                u32 gx=r[2], gy=8;
+                if(op>=3&&op<=5 && r[8]==0 && r[16]==0 && r[9]>0){
+                    static constexpr const char* tmv[3]={"mvbt16","mvbt8","mvbt4"};
+                    name=tmv[op-3];
+                    gx=(op==3)?((r[9]+15u)/16u):((r[9]+31u)/32u); gy=1;
+                }else if(op>=18&&op<=20 && r[8]>0){
+                    static constexpr const char* tup[3]={"upbt16","upbt8","upbt4"};
+                    name=tup[op-18];
+                    gx=(r[8]+15u)/16u; gy=1;
+                }else if(op>=21&&op<=23 && r[16]>0){
+                    static constexpr const char* tsp[3]={"splitbt16","splitbt8","splitbt4"};
+                    name=tsp[op-21];
+                    gx=(op==21)?((r[16]+15u)/16u):((r[16]+31u)/32u); gy=1;
+                }else if(op==28 && r[5]%256u==0 && r[8]>0 && r[13]>0){
+                    name="moeupbt4"; gx=(r[8]+3u)/4u; gy=8u*r[13];
+                }else if(op==31 && r[5]%128u==0 && r[8]>0){
+                    name="moedownbt4"; gx=(r[8]+7u)/8u; gy=8;
+                }else{
+                    if(laned(op)) name=resolve(bshaders[op],r[18],r[5],true);
+                    else if(op==1) name=resolve(bshaders[op],0,r[4],false);
+                    else if(op==24) name=resolve(bshaders[op],0,r[5],false);
+                    else if(op==7) name=ropeName(bshaders[op],r);
+                    else if(op==8){ std::string s=std::string("attentionb_d")+std::to_string(r[5]); name=hasSpv(s)?s:std::string(bshaders[op]); }
+                    else if(op==9){ std::string s=std::string("mergeb_a")+std::to_string(r[4]); name=hasSpv(s)?s:std::string(bshaders[op]); }
+                    else name=bshaders[op];
+                    gy=(op>=3&&op<=5)||(op>=18&&op<=23)||op==10||op==11?1:8;
+                }
                 auto& spv=loadSpv(codeB,name);
-                u32 y=(op>=3&&op<=5)||(op>=18&&op<=23)||op==10||op==11?1:8;
-                stepsB.push_back(gpu.spirv(spv,banks[r[1]],state,control,r[2],y,std::span<const u32>(r).subspan(3)));
+                stepsB.push_back(gpu.spirv(spv,banks[r[1]],state,control,gx,gy,std::span<const u32>(r).subspan(3)));
             }
             auto& r=records.back();
             auto& spv=loadSpv(codeB,"advanceb");
             stepsB.push_back(gpu.spirv(spv,banks[r[1]],state,control,1,1,std::span<const u32>(r).subspan(3)));
             prefillB=gpu.sequence(stepsB);
+            prefillB4=gpu.sequence(std::vector<Plan>(4,prefillB));
         }
         if(ckptWords){
             auto copySpv=load_file<u32>("bin/shared/copystate.spv",1<<20);
             std::vector<Plan> saves,loads;
             u32 ckOff=0;
             for(auto [base,len]:regions){
-                u32 gx=(len+63)/64;
+                u32 gx=(len+1023u)/1024u;
                 std::array<u32,4> ps{base,len,0u,ckOff};
                 std::array<u32,4> pl{base,len,1u,ckOff};
                 saves.push_back(gpu.spirv(copySpv,ckpt,state,control,gx,1,ps));
@@ -232,7 +405,7 @@ public:
         io[3] = sampling.temperature;
         io[4] = sampling.minP;
         io[5] = std::bit_cast<float>(sampling.rngSeed);
-        io[6] = 0;
+        io[6] = io[0];
         io[7] = std::bit_cast<float>(8u);
         io[8] = std::bit_cast<float>(stateWords);
         io[9] = std::bit_cast<float>(refineOn ? 1u : 0u);
@@ -245,16 +418,8 @@ public:
         control.write(io);
         u32 left = (len - 1) - startPos;
         if (useBatch) {
-            while (left >= 8) {
-                io[0] = std::bit_cast<float>(len - 1 - left);
-                io[6] = io[0];
-                control.write(io);
-                prefillB.run();
-                left -= 8;
-            }
-            io[0] = std::bit_cast<float>(len - 1 - left);
-            io[6] = io[0];
-            control.write(io);
+            while (left >= 32) { prefillB4.run(); left -= 32; }
+            while (left >= 8) { prefillB.run(); left -= 8; }
         }
         while (left) {
             if (left >= 8) { preBatch.run(); left -= 8; }
@@ -265,10 +430,10 @@ public:
         double first = seconds(start);
         check(std::bit_cast<u32>(io[0]) == len, "Prefill cursor mismatch");
         if (dump != "-") {
-            std::vector<float> all(state.size());
-            state.read(all);
+            std::vector<float> outLogits(vocab);
+            state.read(outLogits, logits);
             std::ofstream out(dump, std::ios::binary);
-            out.write(reinterpret_cast<const char*>(all.data() + logits), vocab * 4);
+            out.write(reinterpret_cast<const char*>(outLogits.data()), size_t(vocab) * 4);
             check(bool(out), "Cannot save logits");
         }
         auto token = [&](u32 i) { return std::bit_cast<u32>(io[prefix + len + i]); };
@@ -293,7 +458,7 @@ public:
         while (made < count && !(stop && eos(token(made - 1)))) {
             u32 n = (batch > 1 && count - made >= batch) ? batch : 1;
             if (n > 1) {
-                saveCheckpoint(len + made - 1);
+                if (stop) saveCheckpoint(len + made - 1);
                 decBatch.run();
             } else decode.run();
             control.read(io);

@@ -30,8 +30,9 @@ def build_family(family: str, targets):
         if defs.get('RAW'):
             code = (src / (shader + '.glsl')).read_text()
         else:
-            code = '#version 450\n' + common + '\n'
-            code += ''.join(f'#define {k} {v}\n' for k, v in defs.items())
+            pre = f"#define LOCAL_SIZE {defs['LOCAL_SIZE']}\n" if 'LOCAL_SIZE' in defs else ''
+            code = '#version 450\n' + pre + common + '\n'
+            code += ''.join(f'#define {k} {v}\n' for k, v in defs.items() if k != 'LOCAL_SIZE')
             if 'BITS' in defs:
                 code += weights + '\n'
             code += (src / (shader + '.glsl')).read_text()
@@ -115,4 +116,40 @@ for b in (4,8,16):
         for rg in (2,4,8):
             targets.append(('mv'+str(b)+suffix+'_w'+str(width)+'_r'+str(rg),'mvr',
                             dict(BITS=b,LANES=lanes,ELEMS=8,ROWS=rg,WIDTH=width,FIXED_WIDTH=1)))
+for b in (4,8,16):
+    ls = 128 if b == 16 else 256
+    targets.append(('mvbt'+str(b), 'mvbt', dict(BITS=b, LOCAL_SIZE=ls)))
+    targets.append(('splitbt'+str(b), 'splitbt', dict(BITS=b, LOCAL_SIZE=ls)))
+    targets.append(('upbt'+str(b), 'upbt', dict(BITS=b, LOCAL_SIZE=256)))
+    for lanes in (16,32,64):
+        targets.append(('upd'+str(b)+'_'+str(lanes), 'upd', dict(BITS=b, LANES=lanes)))
+        for elems in (8,16):
+            targets.append(('mvd1_'+str(b)+'_'+str(lanes)+'_e'+str(elems), 'mvd1', dict(BITS=b, LANES=lanes, ELEMS=elems, ROW_SCALE=0)))
+            targets.append(('upd1_'+str(b)+'_'+str(lanes)+'_e'+str(elems), 'upd1', dict(BITS=b, LANES=lanes, ELEMS=elems)))
+            targets.append(('splitd1_'+str(b)+'_'+str(lanes)+'_e'+str(elems), 'splitd1', dict(BITS=b, LANES=lanes, ELEMS=elems)))
+            if b == 4:
+                targets.append(('mvd1_4s_'+str(lanes)+'_e'+str(elems), 'mvd1', dict(BITS=4, LANES=lanes, ELEMS=elems, ROW_SCALE=1)))
+        for rpt in (2,4):
+            targets.append(('mvd'+str(b)+'_'+str(lanes)+'_r'+str(rpt), 'mvd', dict(BITS=b, LANES=lanes, RPT=rpt, ROW_SCALE=0)))
+            targets.append(('splitd'+str(b)+'_'+str(lanes)+'_r'+str(rpt), 'splitd', dict(BITS=b, LANES=lanes, RPT=rpt)))
+            if b == 4:
+                targets.append(('mvd4s_'+str(lanes)+'_r'+str(rpt), 'mvd', dict(BITS=4, LANES=lanes, RPT=rpt, ROW_SCALE=1)))
+    if b in (8,16):
+        targets.append(('mvd1_'+str(b)+'_32_e4', 'mvd1', dict(BITS=b, LANES=32, ELEMS=4, ROW_SCALE=0)))
+        for lanes, elems, fw in ((32,4,640),(16,16,768),(64,16,1024),(64,16,2048)):
+            targets.append((f'mvd1_{b}_{lanes}_e{elems}_w{fw}', 'mvd1',
+                            dict(BITS=b, LANES=lanes, ELEMS=elems, ROW_SCALE=0, FIXED_WIDTH=fw)))
+        targets.append((f'mvd1_{b}_64_e8_w1536', 'mvd1', dict(BITS=b, LANES=64, ELEMS=8, ROW_SCALE=0, FIXED_WIDTH=1536)))
+        if b == 8:
+            targets.append(('mvd1_8_64_e16_w4096', 'mvd1', dict(BITS=8, LANES=64, ELEMS=16, ROW_SCALE=0, FIXED_WIDTH=4096)))
+            targets.append(('upd1_8_32_e16_w1536', 'upd1', dict(BITS=8, LANES=32, ELEMS=16, FIXED_WIDTH=1536)))
+        for lanes, elems, fw in ((16,8,640),(64,16,2048)):
+            targets.append((f'upd1_{b}_{lanes}_e{elems}_w{fw}', 'upd1',
+                            dict(BITS=b, LANES=lanes, ELEMS=elems, FIXED_WIDTH=fw)))
+    for name in ('moeupd','moedownd','moeupbt','moedownbt'):
+        targets.append((name+str(b), name, dict(BITS=b)))
+targets.append(('mvd4s_w640', 'mvd4s_w640', {}))
+for name in ('deltaconv','deltarec','deltanorm'):
+    targets.append((name, name, {}))
+    targets.append((name+'b', name+'b', dict(BATCH=1)))
 build_family('shared', targets)

@@ -1,6 +1,9 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
-layout(local_size_x=64) in;
+#ifndef LOCAL_SIZE
+#define LOCAL_SIZE 64
+#endif
+layout(local_size_x=LOCAL_SIZE) in;
 layout(std430,binding=0) readonly restrict buffer Weights {uint w[];};
 layout(std430,binding=1) restrict buffer State {float s[];};
 layout(std430,binding=2) restrict buffer Control {uint t[];};

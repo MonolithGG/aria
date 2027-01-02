@@ -19,8 +19,11 @@ void main(){
  float peak=-3.402823e38,total=0.;
  vec4 acc=vec4(0);
  uint ring=p[8]!=0u?p[8]:p[5];
- for(uint j=pos+1-min(pos+1,p[5])+group%parts;j<=pos;j+=parts){
-  uint k=p[4]+(j%ring)*2*kdim+kh*d+lid*stride;
+ uint j0=pos+1u-min(pos+1u,p[5])+group%parts;
+ uint slot=(j0>=ring)?(j0%ring):j0;
+ uint kvStep=2u*kdim, baseOff=p[4]+kh*d+lid*stride;
+ for(uint j=j0;j<=pos;j+=parts){
+  uint k=baseOff+slot*kvStep;
   uint v=k+kdim;
 #ifdef HEAD_DIM
 #if HEAD_DIM==256
@@ -41,6 +44,8 @@ void main(){
    float gain=exp(score-peak);
    acc+=val*gain; total+=gain;
   }
+  slot+=parts;
+  if(slot>=ring) slot-=ring;
  }
  uint off=PART+260*group;
  put4(off+4*lid,acc);

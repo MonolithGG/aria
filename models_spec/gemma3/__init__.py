@@ -12,4 +12,4 @@ DEFAULT = ROOT / 'models/gemma-3-270m'
 
 def default_params(mode: str):
     # [P0..P4 unused by v2, SPLITS unused, BATCH]
-    return [32, 64, 32, 64, 32, 8, 16] if mode in ('bf16', 'q4') else [32, 64, 32, 64, 16, 8, 8]
+    return [32, 64, 32, 64, 32, 8, 16] if mode in ('bf16', 'q4') else [32, 64, 32, 64, 16, 8, 16]
